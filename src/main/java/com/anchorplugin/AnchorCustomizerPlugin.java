@@ -170,6 +170,14 @@ public class AnchorCustomizerPlugin extends Plugin {
     // Ticks spent waiting for AWT screen info for the one-time monitor pick.
     private int legacyPickAttempts = 0;
     private static final int LEGACY_PICK_MAX_ATTEMPTS = 100;
+    // The one-time pin upgrade waits until the canvas size has not changed for this many
+    // logged-in client ticks (about 2 seconds): a pin chosen from a momentary wrong
+    // canvas size would move the box when the real size comes back.
+    static final int PIN_UPGRADE_STEADY_TICKS = 100;
+    private int pinUpgradeSteadyTicks = 0;
+    // Ids of the anchors the user created, moved or re-pinned since the plugin started.
+    // Not saved. See settlePins. Client thread only.
+    private final Set<Integer> touchedThisSession = new HashSet<>();
     private String lastWrittenLayoutsJson = null;
 
     // Test seams (the client is null in unit tests).
@@ -441,6 +449,8 @@ public class AnchorCustomizerPlugin extends Plugin {
 
     @Override
     protected void shutDown() throws Exception {
+        settlePins();
+        touchedThisSession.clear();
         // Flush any pending persistence before tearing down
         flushPendingSaves(true);
         events.add("Plugin stopped");
@@ -555,10 +565,12 @@ public class AnchorCustomizerPlugin extends Plugin {
                 false,
                 0,
                 null,
+                false,
                 false);
         // Pin to the nearest corner / edge / centre (the centre, for a new box).
         applyAutoPin(region);
         rebaselineOrigin(region);
+        touchedThisSession.add(nextId);
 
         anchorRegions.add(region);
         markRegionsDirty();
@@ -645,16 +657,23 @@ public class AnchorCustomizerPlugin extends Plugin {
         Rectangle before = region.getBounds();
         AnchorConstraint pinBefore = region.getConstraint();
         boolean chatBefore = region.isPinToChat();
+        boolean manualBefore = region.isManualPin();
+        boolean keepAutoBefore = region.isKeepAutoPin();
 
         updater.accept(region);
 
         boolean moved = !before.equals(region.getBounds());
+        boolean madeAutomatic = manualBefore && !region.isManualPin();
         // Automatic pin: moving the box (X/Y/W/H) re-pins it, exactly like a drop on
-        // the canvas. An anchor whose pin the user set by hand is never re-pinned.
-        if (!region.isManualPin() && moved) {
+        // the canvas, and so does switching the pin back to Automatic. A manual pin is
+        // never changed here.
+        if (!region.isManualPin() && (moved || madeAutomatic)) {
             applyAutoPin(region);
         }
         boolean pinChanged = pinBefore != region.getConstraint() || chatBefore != region.isPinToChat();
+        if (moved || pinChanged || manualBefore != region.isManualPin() || keepAutoBefore != region.isKeepAutoPin()) {
+            touchedThisSession.add(region.getId());
+        }
         // A geometry or pin commit is a user-confirmed position: rebaseline the origin
         // so later window resizes derive from it. Other edits (name, stacking, spacing,
         // ...) leave the origin alone — the live position can differ from it while the
@@ -663,9 +682,40 @@ public class AnchorCustomizerPlugin extends Plugin {
             rebaselineOrigin(region);
         }
         saveRegions();
-        if (pinBefore != region.getConstraint()) {
+        if (pinBefore != region.getConstraint() || manualBefore != region.isManualPin()) {
             refreshSelectedAnchorProperties(region);
         }
+    }
+
+    /**
+     * End of a session (client closed, plugin turned off): an automatic pin becomes
+     * manual when its box is in use — it holds UI — and the user did not move it or
+     * change its pin setting during this whole session. That is the sign that the box
+     * is where the user wants it, so a later small move (maybe at another window size)
+     * must not pick a different pin. A box the user set to Automatic in the side panel
+     * stays automatic. Returns how many pins became manual.
+     */
+    int settlePins() {
+        // Nothing was shown to the user this session, or old pins are not upgraded yet.
+        if (!liveResolved || activeLayout == null || activeLayout.isRepinPending()) {
+            return 0;
+        }
+        Set<Integer> inUse = new HashSet<>(overlayAssignments.values());
+        int settled = 0;
+        for (AnchorRegion r : anchorRegions) {
+            if (r.isManualPin() || r.isKeepAutoPin() || r.isDisabled()
+                    || !inUse.contains(r.getId()) || touchedThisSession.contains(r.getId())) {
+                continue;
+            }
+            r.setManualPin(true);
+            settled++;
+        }
+        if (settled > 0) {
+            saveRegions();
+            events.add("Pins kept from now on (manual): " + settled
+                    + " anchors in use that were not moved this session");
+        }
+        return settled;
     }
 
     /** Pin a box to the nearest corner / edge / centre of the canvas. No-op without a canvas size. */
@@ -695,6 +745,24 @@ public class AnchorCustomizerPlugin extends Plugin {
     }
 
     /**
+     * The pin the side panel shows for an anchor: its saved pin, or, while the user
+     * drags or resizes that anchor on the canvas, the pin it gets if it is dropped
+     * right now. That is the same pin the pin line points at, so the panel and the
+     * canvas agree during the whole drag.
+     */
+    public AnchorConstraint pinToShow(AnchorRegion region) {
+        return pinToShow(region, inputListener != null && inputListener.isDragging()
+                && inputListener.getDraggedAnchor() == region);
+    }
+
+    AnchorConstraint pinToShow(AnchorRegion region, boolean beingDragged) {
+        if (beingDragged) {
+            return pinIfDroppedNow(region);
+        }
+        return region.getConstraint() != null ? region.getConstraint() : AnchorConstraint.TOP_LEFT;
+    }
+
+    /**
      * Commit an anchor the user just dropped (drag or edge-resize end): pick its pin
      * (unless the user set one by hand), rebaseline its origin and save. Safe from any
      * thread — marshals onto the client thread where {@code anchorRegions} is mutated.
@@ -705,6 +773,7 @@ public class AnchorCustomizerPlugin extends Plugin {
 
     void commitAnchorEdit(AnchorRegion region) {
         if (region != null) {
+            touchedThisSession.add(region.getId());
             AnchorConstraint pinBefore = region.getConstraint();
             if (!region.isManualPin()) {
                 applyAutoPin(region);
@@ -746,6 +815,13 @@ public class AnchorCustomizerPlugin extends Plugin {
         Integer ct = chatTopSupplier.get();
         if (ct != null) {
             region.setOriginChatTop(ct);
+        } else if (region.isPinToChat()) {
+            // No chat right now (login screen, first tick after login). The old chat-top
+            // baseline does not belong to this new position: keeping it would add the
+            // chat's movement since then a second time (GitHub issue #28, the anchors
+            // that moved after a restart). 0 = not seeded: recomputePosition takes the
+            // chat top the first time it is known and leaves the box where it is.
+            region.setOriginChatTop(0);
         }
     }
 
@@ -1029,6 +1105,8 @@ public class AnchorCustomizerPlugin extends Plugin {
             resetOverlayRuntimeState();
         }
         liveResolved = true;
+        // A pending pin upgrade (see upgradePinsWhenSteady) waits again from here.
+        pinUpgradeSteadyTicks = 0;
 
         if (currentDim != null && currentDim.width > 0 && currentDim.height > 0) {
             for (AnchorRegion r : anchorRegions) {
@@ -1037,9 +1115,6 @@ public class AnchorCustomizerPlugin extends Plugin {
                     clampToCanvas(r, currentDim);
                     rebaselineOrigin(r);
                 }
-            }
-            if (target.isRepinPending()) {
-                upgradePins(target, currentDim);
             }
         }
 
@@ -1062,15 +1137,35 @@ public class AnchorCustomizerPlugin extends Plugin {
      * a box sitting near another edge. Each anchor still on that default is pinned to
      * its nearest corner / edge / centre here and rebaselined where it is now, so
      * nothing moves at the current window size and it adapts correctly from now on.
-     * Pins the user set by hand (anything but top-left) are not touched.
+     *
+     * An anchor is left exactly as it was (old top-left pin, old behaviour) when the
+     * upgrade could move it or guess wrong:
+     *   - the user set its pin by hand (anything but top-left);
+     *   - it is pinned to the chatbox: its height follows the chat, not the canvas, and
+     *     its saved position can hold a chat movement that must not become the origin;
+     *   - it is not where the user put it right now (held on a smaller canvas by
+     *     keepOnCanvas), or it is not fully inside the canvas: the nearest edge of this
+     *     canvas says nothing about such a box, and a pin to it would throw the box far
+     *     outside a bigger window.
+     * Such an anchor gets its pin the normal way, the next time the user moves it.
      */
-    private void upgradePins(AnchorLayout layout, Dimension currentDim) {
+    void upgradePins(AnchorLayout layout, Dimension currentDim) {
         int upgraded = 0;
+        int kept = 0;
         for (AnchorRegion r : anchorRegions) {
             if (r.isManualPin() || r.getConstraint() != AnchorConstraint.TOP_LEFT) {
                 continue;
             }
-            AnchorConstraint pin = AnchorConstraint.nearest(r.getBounds(), currentDim.width, currentDim.height);
+            Rectangle box = r.getBounds();
+            boolean whereTheUserPutIt = r.getOriginW() > 0 && r.getOriginH() > 0
+                    && box.x == r.getOriginX() && box.y == r.getOriginY();
+            boolean insideCanvas = box.x >= 0 && box.y >= 0
+                    && box.x + box.width <= currentDim.width && box.y + box.height <= currentDim.height;
+            if (r.isPinToChat() || !whereTheUserPutIt || !insideCanvas) {
+                kept++;
+                continue;
+            }
+            AnchorConstraint pin = AnchorConstraint.nearest(box, currentDim.width, currentDim.height);
             if (pin != AnchorConstraint.TOP_LEFT) {
                 r.setConstraint(pin);
                 rebaselineOrigin(r);
@@ -1078,8 +1173,33 @@ public class AnchorCustomizerPlugin extends Plugin {
             }
         }
         layout.setRepinPending(false);
+        layoutsDirty = true;
+        saveRegions();
+        if (upgraded > 0 || kept > 0) {
+            events.add("Pin upgrade: " + upgraded + " older anchors pinned to their nearest edge, "
+                    + kept + " left on the old top-left pin");
+        }
         if (upgraded > 0) {
-            events.add("Pinned " + upgraded + " older anchors to their nearest edge (they were on the old top-left default)");
+            refreshPanel();
+        }
+    }
+
+    /**
+     * Run the pending pin upgrade of the live layout once the canvas size has been the
+     * same for {@link #PIN_UPGRADE_STEADY_TICKS} logged-in ticks and nothing is being
+     * dragged. Called every logged-in client tick.
+     */
+    void upgradePinsWhenSteady(Dimension currentDim, boolean canvasChanged, boolean dragging) {
+        if (activeLayout == null || !activeLayout.isRepinPending()) {
+            return;
+        }
+        if (canvasChanged || dragging) {
+            pinUpgradeSteadyTicks = 0;
+            return;
+        }
+        if (++pinUpgradeSteadyTicks >= PIN_UPGRADE_STEADY_TICKS) {
+            pinUpgradeSteadyTicks = 0;
+            upgradePins(activeLayout, currentDim);
         }
     }
 
@@ -1402,6 +1522,7 @@ public class AnchorCustomizerPlugin extends Plugin {
                     // listener owns its (x, y) until release, at which point it
                     // rebaselines. Without this skip the recompute would fight the drag.
                     AnchorRegion dragged = inputListener.getDraggedAnchor();
+                    upgradePinsWhenSteady(currentDim, !lastViewport.equals(currentDim), dragged != null);
                     if (!lastViewport.equals(currentDim)) {
                         for (AnchorRegion region : new ArrayList<>(anchorRegions)) {
                             if (region == dragged) continue;
@@ -1687,7 +1808,7 @@ public class AnchorCustomizerPlugin extends Plugin {
     private long lastResizeTime = 0;
 
     // Map<OverlayKey, RegionId> to track which region owns an overlay (persisted)
-    private final Map<String, Integer> overlayAssignments = new ConcurrentHashMap<>();
+    final Map<String, Integer> overlayAssignments = new ConcurrentHashMap<>();
     // Persisted display order of overlays within their assigned region (GitHub issue #5):
     // overlayKey -> order index. Sorted by this instead of live position so window
     // resizes can't scramble the arrangement.
@@ -3035,11 +3156,22 @@ public class AnchorCustomizerPlugin extends Plugin {
                 return "local build (not from the Plugin Hub)";
             }
             return shortCommit(data.getVersion()) + (data.getLastUpdatedAt() > 0
-                    ? ", updated " + java.time.Instant.ofEpochMilli(data.getLastUpdatedAt()).toString().substring(0, 10)
+                    ? ", updated " + updatedDate(data.getLastUpdatedAt())
                     : "");
         } catch (Throwable t) {
             return "unknown";
         }
+    }
+
+    /**
+     * The Plugin Hub gives the update time in seconds since 1970; read as milliseconds it
+     * showed "1970-01-21". A value too large to be seconds is taken as milliseconds.
+     */
+    static String updatedDate(long lastUpdatedAt) {
+        java.time.Instant when = lastUpdatedAt < 100_000_000_000L
+                ? java.time.Instant.ofEpochSecond(lastUpdatedAt)
+                : java.time.Instant.ofEpochMilli(lastUpdatedAt);
+        return when.toString().substring(0, 10);
     }
 
     private static String shortCommit(String commit) {

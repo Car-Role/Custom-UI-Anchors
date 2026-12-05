@@ -49,21 +49,34 @@ public class LayoutBehaviourTest {
         Dimension canvas = new Dimension(1920, 1080);
         boolean resizable = true;
         String monitor = null;
+        // The chatbox top edge; null = the chat is not there (login screen, first tick).
+        Integer chatTop = null;
         final List<String> notices = new ArrayList<>();
 
         Rig() {
             p.gson = GSON;
             p.config = cfg;
             p.overlayScanHandler = pred -> { /* no overlays in test */ };
-            p.chatTopSupplier = () -> null;
+            p.chatTopSupplier = () -> chatTop;
             p.canvasDimSupplier = () -> canvas;
             p.resizedSupplier = () -> resizable;
             p.legacyDisplayKeySupplier = () -> monitor;
             p.noticeHandler = notices::add;
         }
 
-        /** What a logged-in client tick does when the live layout must be (re)shown. */
+        /**
+         * What the logged-in client ticks do when the live layout must be (re)shown,
+         * followed by the canvas size staying the same long enough for a pending pin upgrade.
+         */
         void show() {
+            showOnly();
+            for (int i = 0; i < AnchorCustomizerPlugin.PIN_UPGRADE_STEADY_TICKS; i++) {
+                p.upgradePinsWhenSteady(canvas, false, false);
+            }
+        }
+
+        /** Only the tick that shows the layout. */
+        void showOnly() {
             if (p.store.legacyPickPending) {
                 p.resolveLegacyPick();
             }
@@ -258,6 +271,36 @@ public class LayoutBehaviourTest {
     }
 
     @Test
+    public void theSidePanelShowsTheNewPinWhileTheBoxIsStillBeingDragged() {
+        Rig rig = new Rig();
+        rig.p.loadLayouts();
+        rig.show();
+        rig.p.createNewAnchorOnClientThread();
+        AnchorRegion box = rig.p.anchorRegions.get(0);
+        assertEquals(AnchorConstraint.CENTER, box.getConstraint());
+
+        // The user drags the box to the bottom-right and does not let go yet.
+        box.setX(1780);
+        box.setY(950);
+        // The saved pin has not changed, but the panel already shows the new one.
+        assertEquals(AnchorConstraint.CENTER, box.getConstraint());
+        assertEquals(AnchorConstraint.BOTTOM_RIGHT, rig.p.pinToShow(box, true));
+        // On to the top side, still with the button down.
+        box.setX(910);
+        box.setY(10);
+        assertEquals(AnchorConstraint.TOP_CENTER, rig.p.pinToShow(box, true));
+        // A box that is not being dragged shows its saved pin.
+        assertEquals(AnchorConstraint.CENTER, rig.p.pinToShow(box, false));
+        assertEquals(AnchorConstraint.CENTER, rig.p.pinToShow(box));
+
+        // A manual pin does not follow the drag.
+        rig.p.applyRegionUpdate(box, r -> { r.setConstraint(AnchorConstraint.BOTTOM_LEFT); r.setManualPin(true); });
+        box.setX(1780);
+        box.setY(10);
+        assertEquals(AnchorConstraint.BOTTOM_LEFT, rig.p.pinToShow(box, true));
+    }
+
+    @Test
     public void anchorIdsAreNeverUsedAgain() {
         Rig rig = new Rig();
         rig.p.loadLayouts();
@@ -344,6 +387,224 @@ public class LayoutBehaviourTest {
         rig.show();
         assertEquals(2, rig.p.anchorRegions.size());
         assertEquals("a1", rig.p.anchorRegions.get(0).getName());
+    }
+
+    /**
+     * GitHub issue #28, the anchors that moved after a restart. The box was placed at
+     * y=448 on a 1458x786 canvas (chat top 621). The client was then closed while the
+     * window was at its smallest size (canvas 765x503, chat top 338), so the saved live
+     * y is 448 - 283 = 165. Returns the box after a restart with the big window, where
+     * the chat is not there yet on the first logged-in tick.
+     */
+    private static AnchorRegion chatPinnedBoxAfterRestart(AnchorConstraint pin) {
+        AnchorRegion saved = region(1, "Box 1", 1, 448, pin, 1458, 786);
+        saved.setWidth(100);
+        saved.setHeight(170);
+        saved.setPinToChat(true);
+        saved.setOriginChatTop(621);
+        saved.setY(165);
+
+        Rig rig = new Rig();
+        rig.cfg.regions = GSON.toJson(Arrays.asList(saved));
+        rig.cfg.profiles = "{\"2560x1440\":" + rig.cfg.regions + "}";
+        rig.canvas = new Dimension(1458, 786);
+        rig.p.loadLayouts();
+        rig.chatTop = null;
+        rig.show();
+        rig.chatTop = 621;
+        rig.resizeTo(1458, 786);
+        return rig.anchor("Box 1");
+    }
+
+    @Test
+    public void aChatPinnedBoxIsBackInItsPlaceAfterARestart() {
+        // A pin the user set by hand.
+        assertEquals(448, chatPinnedBoxAfterRestart(AnchorConstraint.BOTTOM_LEFT).getY());
+
+        // The old default pin: the one-time pin upgrade must leave a chat-pinned box alone.
+        AnchorRegion box = chatPinnedBoxAfterRestart(AnchorConstraint.TOP_LEFT);
+        assertEquals(448, box.getY());
+        assertEquals(448, box.getOriginY());
+        assertEquals(621, box.getOriginChatTop());
+        assertEquals(AnchorConstraint.TOP_LEFT, box.getConstraint());
+    }
+
+    @Test
+    public void aBoxMovedWhileTheChatIsNotThereFollowsTheChatFromWhereItWasPut() {
+        Rig rig = new Rig();
+        rig.canvas = new Dimension(1458, 786);
+        rig.p.loadLayouts();
+        rig.show();
+        rig.chatTop = 621;
+        rig.p.createNewAnchorOnClientThread();
+        AnchorRegion box = rig.p.anchorRegions.get(0);
+        rig.p.applyRegionUpdate(box, r -> { r.setX(1); r.setY(448); r.setPinToChat(true); });
+
+        // The window gets small: the chat top moves up 283 px and the box follows it.
+        rig.chatTop = 338;
+        rig.resizeTo(765, 503);
+        assertEquals(165, box.getY());
+
+        // The user moves the box on the login screen, where there is no chat.
+        rig.chatTop = null;
+        rig.p.applyRegionUpdate(box, r -> r.setY(200));
+        // The chat comes back at the same place: the box stays where the user put it...
+        rig.chatTop = 338;
+        rig.resizeTo(765, 503);
+        assertEquals(200, box.getY());
+        // ...and follows the chat from there. The old chat movement is not added again.
+        rig.chatTop = 621;
+        rig.resizeTo(1458, 786);
+        assertEquals(483, box.getY());
+    }
+
+    @Test
+    public void thePinUpgradeLeavesABoxAloneThatIsNotInsideTheWindow() {
+        Rig rig = new Rig();
+        List<AnchorRegion> regions = Arrays.asList(
+                // Placed for a 1920x1080 window: on this smaller window it is only held on the canvas.
+                region(1, "farRight", 1700, 900, AnchorConstraint.TOP_LEFT, 1920, 1080),
+                // Placed partly outside the window on purpose.
+                region(2, "overEdge", 1850, 30, AnchorConstraint.TOP_LEFT, 1920, 1080),
+                // Fully inside this window, where the user put it.
+                region(3, "inside", 1100, 30, AnchorConstraint.TOP_LEFT, 1920, 1080));
+        rig.cfg.regions = GSON.toJson(regions);
+        rig.cfg.profiles = "{\"1920x1080\":" + GSON.toJson(regions) + "}";
+        rig.canvas = new Dimension(1280, 720);
+        rig.p.loadLayouts();
+        rig.show();
+
+        assertEquals(AnchorConstraint.TOP_LEFT, rig.anchor("farRight").getConstraint());
+        assertEquals(AnchorConstraint.TOP_LEFT, rig.anchor("overEdge").getConstraint());
+        assertEquals(AnchorConstraint.TOP_RIGHT, rig.anchor("inside").getConstraint());
+        assertFalse(rig.p.store.main.isRepinPending());
+
+        // Back on the big window the two boxes are exactly where they were before the update.
+        rig.resizeTo(1920, 1080);
+        assertEquals(new Rectangle(1700, 900, 100, 100), rig.anchor("farRight").getBounds());
+        assertEquals(new Rectangle(1850, 30, 100, 100), rig.anchor("overEdge").getBounds());
+        // The upgraded box kept its distance to the right edge.
+        assertEquals(new Rectangle(1740, 30, 100, 100), rig.anchor("inside").getBounds());
+    }
+
+    @Test
+    public void thePinUpgradeWaitsUntilTheWindowSizeStaysTheSame() {
+        Rig rig = new Rig();
+        List<AnchorRegion> regions = Arrays.asList(
+                region(1, "inventory", 1700, 900, AnchorConstraint.TOP_LEFT, 1920, 1080));
+        rig.cfg.regions = GSON.toJson(regions);
+        rig.cfg.profiles = "{\"1920x1080\":" + GSON.toJson(regions) + "}";
+        rig.p.loadLayouts();
+        rig.showOnly();
+        assertEquals(AnchorConstraint.TOP_LEFT, rig.anchor("inventory").getConstraint());
+
+        int almost = AnchorCustomizerPlugin.PIN_UPGRADE_STEADY_TICKS - 1;
+        for (int i = 0; i < almost; i++) {
+            rig.p.upgradePinsWhenSteady(rig.canvas, false, false);
+        }
+        assertEquals(AnchorConstraint.TOP_LEFT, rig.anchor("inventory").getConstraint());
+        // The canvas size changes (or the user drags): the wait starts again.
+        rig.p.upgradePinsWhenSteady(rig.canvas, true, false);
+        for (int i = 0; i < almost; i++) {
+            rig.p.upgradePinsWhenSteady(rig.canvas, false, false);
+        }
+        assertEquals(AnchorConstraint.TOP_LEFT, rig.anchor("inventory").getConstraint());
+        assertTrue(rig.p.store.main.isRepinPending());
+
+        rig.p.upgradePinsWhenSteady(rig.canvas, false, false);
+        assertEquals(AnchorConstraint.BOTTOM_RIGHT, rig.anchor("inventory").getConstraint());
+        assertFalse(rig.p.store.main.isRepinPending());
+    }
+
+    @Test
+    public void aUserWithOneOldLayoutCanUndoTheUpdate() {
+        Rig rig = new Rig();
+        List<AnchorRegion> regions = Arrays.asList(
+                region(1, "inventory", 1700, 900, AnchorConstraint.TOP_LEFT, 1920, 1080));
+        rig.cfg.regions = GSON.toJson(regions);
+        rig.cfg.profiles = "{\"1920x1080\":" + GSON.toJson(regions) + "}";
+        rig.cfg.assignments = "{\"inv\":1}";
+        rig.p.loadLayouts();
+        rig.show();
+        assertEquals(AnchorConstraint.BOTTOM_RIGHT, rig.anchor("inventory").getConstraint());
+        // No monitor profiles to choose from, so no notice about them.
+        rig.p.showPendingNotice();
+        assertTrue(rig.notices.isEmpty());
+
+        rig.p.restoreOldLayoutOnClientThread(LayoutStore.BEFORE_UPDATE_ID);
+        rig.show();
+        // The old pin is back and stays: a restored layout is never upgraded.
+        assertEquals(AnchorConstraint.TOP_LEFT, rig.anchor("inventory").getConstraint());
+        assertEquals(new Rectangle(1700, 900, 100, 100), rig.anchor("inventory").getBounds());
+        assertEquals(Integer.valueOf(1), rig.p.store.main.getAssignments().get("inv"));
+        // And the upgraded layout can be brought back the same way.
+        rig.p.restoreOldLayoutOnClientThread(LayoutStore.BEFORE_RESTORE_ID);
+        rig.show();
+        assertEquals(AnchorConstraint.BOTTOM_RIGHT, rig.anchor("inventory").getConstraint());
+    }
+
+    @Test
+    public void aPinBecomesManualAfterASessionInWhichTheBoxInUseWasNotMoved() {
+        // Session 1: the user makes three boxes, puts UI in two of them, and moves all three.
+        Rig first = new Rig();
+        first.p.loadLayouts();
+        first.show();
+        for (int i = 0; i < 3; i++) {
+            first.p.createNewAnchorOnClientThread();
+        }
+        AnchorRegion used = first.p.anchorRegions.get(0);
+        AnchorRegion empty = first.p.anchorRegions.get(1);
+        AnchorRegion keptAutomatic = first.p.anchorRegions.get(2);
+        first.p.overlayAssignments.put("inventory", used.getId());
+        first.p.overlayAssignments.put("minimap", keptAutomatic.getId());
+        used.setX(1780);
+        used.setY(950);
+        first.p.commitAnchorEdit(used);
+        assertEquals(AnchorConstraint.BOTTOM_RIGHT, used.getConstraint());
+        // The user selects Automatic for this one in the side panel.
+        first.p.applyRegionUpdate(keptAutomatic, r -> { r.setManualPin(false); r.setKeepAutoPin(true); });
+
+        // The session ends. Every box was made or moved in it: all pins stay automatic.
+        assertEquals(0, first.p.settlePins());
+        first.p.flushPendingSaves(true);
+
+        // Session 2: the user plays and moves nothing.
+        Rig second = new Rig();
+        second.cfg.layouts = first.cfg.layouts;
+        second.p.loadLayouts();
+        // Closed before login: the layout was never shown, nothing is settled.
+        assertEquals(0, second.p.settlePins());
+        second.show();
+        assertEquals(1, second.p.settlePins());
+        // In use and not moved: manual from now on.
+        assertTrue(second.anchor(used.getName()).isManualPin());
+        assertEquals(AnchorConstraint.BOTTOM_RIGHT, second.anchor(used.getName()).getConstraint());
+        // Holds no UI: still automatic. Set to Automatic by the user: still automatic.
+        assertFalse(second.anchor(empty.getName()).isManualPin());
+        assertFalse(second.anchor(keptAutomatic.getName()).isManualPin());
+
+        // A manual pin is not changed when the box is moved.
+        AnchorRegion box = second.anchor(used.getName());
+        box.setX(20);
+        box.setY(20);
+        second.p.commitAnchorEdit(box);
+        assertEquals(AnchorConstraint.BOTTOM_RIGHT, box.getConstraint());
+
+        // The user selects Automatic in the side panel: the nearest pin is picked at once.
+        second.p.applyRegionUpdate(box, r -> { r.setManualPin(false); r.setKeepAutoPin(true); });
+        assertEquals(AnchorConstraint.TOP_LEFT, box.getConstraint());
+        assertEquals(0, second.p.settlePins());
+    }
+
+    @Test
+    public void thePinStateIsSaidInWords() {
+        assertEquals("Automatic: bottom right",
+                AnchorCustomizerPanel.pinStateText(false, AnchorConstraint.BOTTOM_RIGHT));
+        assertEquals("Manual: bottom left",
+                AnchorCustomizerPanel.pinStateText(true, AnchorConstraint.BOTTOM_LEFT));
+        assertEquals("Manual: top", AnchorCustomizerPanel.pinStateText(true, AnchorConstraint.TOP_CENTER));
+        assertEquals("Automatic: center", AnchorCustomizerPanel.pinStateText(false, AnchorConstraint.CENTER));
+        assertEquals("Automatic: left", AnchorCustomizerPanel.pinStateText(false, AnchorConstraint.CENTER_LEFT));
     }
 
     @Test

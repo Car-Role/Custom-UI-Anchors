@@ -19,6 +19,7 @@ import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.Transferable;
 import javax.swing.BorderFactory;
+import javax.swing.ButtonGroup;
 import javax.swing.DefaultListModel;
 import javax.swing.DropMode;
 import javax.swing.DefaultListCellRenderer;
@@ -35,6 +36,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
 import javax.swing.JTextField;
+import javax.swing.JToggleButton;
 import javax.swing.ListSelectionModel;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.TransferHandler;
@@ -54,7 +56,13 @@ public class AnchorCustomizerPanel extends PluginPanel {
     private final JSpinner ySpinner;
     private final JSpinner widthSpinner;
     private final JSpinner heightSpinner;
-    private final ArrowGridPicker<AnchorConstraint> constraintPicker;
+    // "Pin box to window": a 3x3 arrow grid for the pin, and above it the two-part
+    // switch Automatic / Manual. Together they show the state and are the way to change
+    // it. The pin's name is written out next to the label.
+    private final ArrowGridPicker<AnchorConstraint> pinPicker;
+    private final JToggleButton pinAutomaticButton;
+    private final JToggleButton pinManualButton;
+    private final JLabel pinNameLabel;
     private final ArrowGridPicker<AnchorAlignment> alignmentPicker;
     private final JComboBox<AnchorStacking> stackingComboBox;
     private final JLabel fillLabel;
@@ -66,17 +74,18 @@ public class AnchorCustomizerPanel extends PluginPanel {
     // matching the global Stack spacing range.
     private static final int DEFAULT_SPACING = -1;
     private static final int MAX_SPACING = 20;
-    private final JCheckBox enabledCheckBox;
     private final JCheckBox pinToChatCheckBox;
 
     // Width of the clickable padlock zone at the right edge of each list row.
     private static final int LOCK_ZONE_WIDTH = 28;
+    // Width of the clickable on/off switch zone, to the left of the padlock zone.
+    private static final int ENABLE_ZONE_WIDTH = 30;
 
     private AnchorRegion selectedRegion;
     private boolean isUpdating = false;
-    // Set when the user clicks a constraint arrow: that anchor's pin is then theirs and
-    // the plugin stops picking it automatically.
-    private boolean pinPickedByHand = false;
+    // Set when the user clicks the pin grid or Automatic / Manual. Only then does a save write
+    // the pin setting; every other save (name, X/Y, ...) leaves the pin to the plugin.
+    private boolean pinChosenByUser = false;
 
     // "Restore old layout" submenu; only shown when there are old layouts to restore.
     private final javax.swing.JMenu restoreMenu;
@@ -127,38 +136,53 @@ public class AnchorCustomizerPanel extends PluginPanel {
 
         listContainer.add(topControlPanel, BorderLayout.NORTH);
 
-        regionList = new JList<>(listModel);
+        regionList = new JList<AnchorRegion>(listModel) {
+            // The switch and the padlock of a row each have their own tooltip.
+            @Override
+            public String getToolTipText(java.awt.event.MouseEvent e) {
+                int zone = rowZone(e.getPoint());
+                if (zone == ZONE_LOCK) {
+                    return "Lock or unlock this anchor. A locked anchor can't be moved or resized on the canvas.";
+                }
+                if (zone == ZONE_ENABLE) {
+                    return "<html>Turn this anchor on or off.<br>Off: the box is hidden, and its overlays go back to their "
+                            + "own places.<br>The plugin remembers them. Turn the anchor on again and they come back.</html>";
+                }
+                return super.getToolTipText(e);
+            }
+        };
         regionList.setCellRenderer(new AnchorRegionListRenderer());
         regionList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         regionList.setBackground(ColorScheme.DARKER_GRAY_COLOR);
         regionList.setToolTipText(
                 "Drag entries to reorder layering: the top of the list renders above lower entries, "
                         + "and overlapping anchors are picked top-first on the canvas. New anchors are added at the bottom. "
-                        + "Click the padlock to lock/unlock an anchor (locked anchors can't be moved or resized on the canvas).");
+                        + "Use the switch to turn an anchor on or off, and the padlock to lock it.");
 
-        // Click-to-toggle lock: a click landing in the padlock zone at the right edge of
-        // a row flips that anchor's lock. Uses mouseClicked (press+release without
-        // movement) so starting a reorder drag from the icon doesn't also toggle it.
+        // Click-to-toggle: a click on the padlock at the right edge of a row flips that
+        // anchor's lock, and a click on the switch next to it turns the anchor on or off
+        // (GitHub issue #18: an anchor that is off is hidden and click-through on the
+        // canvas, and its overlays float free until it is on again). Uses mouseClicked
+        // (press+release without movement) so starting a reorder drag from an icon
+        // doesn't also toggle it.
         regionList.addMouseListener(new java.awt.event.MouseAdapter() {
             @Override
             public void mouseClicked(java.awt.event.MouseEvent e) {
-                int idx = regionList.locationToIndex(e.getPoint());
-                if (idx < 0 || idx >= listModel.size()) {
+                int zone = rowZone(e.getPoint());
+                if (zone == ZONE_NONE) {
                     return;
                 }
-                java.awt.Rectangle cell = regionList.getCellBounds(idx, idx);
-                if (cell == null || !cell.contains(e.getPoint())) {
-                    return;
-                }
-                if (e.getPoint().x >= cell.x + cell.width - LOCK_ZONE_WIDTH) {
-                    AnchorRegion region = listModel.get(idx);
-                    // Immediate EDT write for instant visual feedback (volatile boolean,
-                    // no geometry/list mutation involved), then persist via the client
-                    // thread. No origin rebaseline needed — geometry is untouched.
+                AnchorRegion region = listModel.get(regionList.locationToIndex(e.getPoint()));
+                // Immediate EDT write for instant visual feedback (volatile booleans,
+                // no geometry/list mutation involved), then persist via the client
+                // thread. No origin rebaseline needed — geometry is untouched.
+                if (zone == ZONE_LOCK) {
                     region.setLocked(!region.isLocked());
-                    plugin.saveRegionsFromAnyThread();
-                    regionList.repaint();
+                } else {
+                    region.setDisabled(!region.isDisabled());
                 }
+                plugin.saveRegionsFromAnyThread();
+                regionList.repaint();
             }
         });
 
@@ -223,47 +247,152 @@ public class AnchorCustomizerPanel extends PluginPanel {
         });
         propertiesPanel.add(nameField, c);
 
-        // Constraint picker (3x3 grid)
+        // ---- Box position: where the box is, and what it follows -------------------
         c.gridy++;
-        JLabel constraintLabel = new JLabel("Constraint:");
-        constraintLabel.setToolTipText(
-                "<html>Which part of the game window this anchor pins to. When the window changes size,<br>"
-                        + "the anchor keeps its distance to that corner / edge / center.<br>"
-                        + "The plugin picks the nearest one each time you move the box.<br>"
-                        + "Click an arrow to pick it yourself: the plugin then leaves this anchor's pin alone.</html>");
-        propertiesPanel.add(constraintLabel, c);
+        propertiesPanel.add(sectionHeader("Box position",
+                "Where this box is in the game window, and what it follows when the window changes."), c);
+
+        // Pin (the anchor's constraint). The label row also names the pin in words.
         c.gridy++;
-        AnchorConstraint[] constraintGrid = {
+        String pinTip = "<html>The corner or side of the game window this box stays next to.<br>"
+                + "When the window size changes, the box keeps its distance to it.<br><br>"
+                + "<b>Automatic</b>: the plugin picks the nearest corner or side each time you move the box.<br>"
+                + "When the box holds UI and you do not move it for a whole session, the plugin<br>"
+                + "keeps that pin (Manual). Click Automatic here and it stays automatic.<br><br>"
+                + "<b>Manual</b>: the pin stays where it is until you change it here.<br>"
+                + "Click an arrow to pick the pin yourself.<br><br>"
+                + "This does not move the things inside the box. For that, use <b>Align items in box</b>.</html>";
+        JPanel pinLabelRow = new JPanel(new BorderLayout());
+        pinLabelRow.setBackground(ColorScheme.DARK_GRAY_COLOR);
+        JLabel pinLabel = new JLabel("Pin box to window:");
+        pinLabel.setToolTipText(pinTip);
+        pinNameLabel = new JLabel();
+        pinNameLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
+        pinNameLabel.setToolTipText(pinTip);
+        pinLabelRow.add(pinLabel, BorderLayout.WEST);
+        pinLabelRow.add(pinNameLabel, BorderLayout.EAST);
+        propertiesPanel.add(pinLabelRow, c);
+
+        // Automatic / Manual: the state of the pin, and the way to change it.
+        c.gridy++;
+        JPanel pinModeRow = new JPanel(new GridLayout(1, 2, 2, 0));
+        pinModeRow.setBackground(ColorScheme.DARK_GRAY_COLOR);
+        pinModeRow.setBorder(BorderFactory.createEmptyBorder(0, 2, 0, 2));
+        pinAutomaticButton = new JToggleButton("Automatic");
+        pinAutomaticButton.setToolTipText("<html>The plugin picks the nearest corner or side each time you move the box.<br>"
+                + "The dimmed arrow below shows the pin it has now.</html>");
+        pinManualButton = new JToggleButton("Manual");
+        pinManualButton.setToolTipText("<html>The pin stays where it is until you change it.<br>"
+                + "Click an arrow below to pick a different pin.</html>");
+        ButtonGroup pinModeGroup = new ButtonGroup();
+        for (JToggleButton b : new JToggleButton[] { pinAutomaticButton, pinManualButton }) {
+            b.setFocusPainted(false);
+            b.setMargin(new Insets(3, 4, 3, 4));
+            // RuneLite's look and feel (FlatLaf) uses its own text colour for a selected
+            // toggle button, which is hard to read on orange. Ask it for black.
+            b.putClientProperty("FlatLaf.style", "selectedForeground: #000000");
+            pinModeGroup.add(b);
+            pinModeRow.add(b);
+            b.addActionListener(e -> {
+                if (isUpdating) return;
+                pinChosenByUser = true;
+                showPinMode();
+                saveChanges();
+            });
+        }
+        propertiesPanel.add(pinModeRow, c);
+
+        c.gridy++;
+        AnchorConstraint[] pinGrid = {
                 AnchorConstraint.TOP_LEFT, AnchorConstraint.TOP_CENTER, AnchorConstraint.TOP_RIGHT,
                 AnchorConstraint.CENTER_LEFT, AnchorConstraint.CENTER, AnchorConstraint.CENTER_RIGHT,
                 AnchorConstraint.BOTTOM_LEFT, AnchorConstraint.BOTTOM_CENTER, AnchorConstraint.BOTTOM_RIGHT,
         };
-        String[] constraintCellTips = {
-                "Pin to the top-left corner of the game window.",
-                "Pin to the top edge, horizontally centered.",
-                "Pin to the top-right corner of the game window.",
-                "Pin to the left edge, vertically centered.",
-                "Pin to the center of the game window.",
-                "Pin to the right edge, vertically centered.",
-                "Pin to the bottom-left corner of the game window.",
-                "Pin to the bottom edge, horizontally centered.",
-                "Pin to the bottom-right corner of the game window.",
+        String[] pinCellTips = {
+                "Pin the box to the top-left corner of the game window.",
+                "Pin the box to the top side, horizontally centered.",
+                "Pin the box to the top-right corner of the game window.",
+                "Pin the box to the left side, vertically centered.",
+                "Pin the box to the center of the game window.",
+                "Pin the box to the right side, vertically centered.",
+                "Pin the box to the bottom-left corner of the game window.",
+                "Pin the box to the bottom side, horizontally centered.",
+                "Pin the box to the bottom-right corner of the game window.",
         };
-        constraintPicker = new ArrowGridPicker<>(constraintGrid, constraintCellTips);
-        constraintPicker.setToolTipText(constraintLabel.getToolTipText());
+        pinPicker = new ArrowGridPicker<>(pinGrid, pinCellTips);
+        pinPicker.setToolTipText(pinTip);
         // onChange only fires for a user click (not for setSelectedValue): a pin picked
-        // by hand is kept, and the plugin never re-pins that anchor again.
-        constraintPicker.setOnChange(v -> {
+        // by hand is manual, and the plugin does not re-pin that anchor.
+        pinPicker.setOnChange(v -> {
             if (isUpdating) return;
-            pinPickedByHand = true;
+            pinManualButton.setSelected(true);
+            pinChosenByUser = true;
+            showPinMode();
             saveChanges();
         });
-        propertiesPanel.add(constraintPicker, c);
+        propertiesPanel.add(pinPicker, c);
+
+        // Pin-to-chat toggle (GitHub issue #17)
+        c.gridy++;
+        pinToChatCheckBox = new JCheckBox("Pin vertically to chatbox");
+        pinToChatCheckBox.setBackground(ColorScheme.DARK_GRAY_COLOR);
+        pinToChatCheckBox.setToolTipText(
+                "The box moves up and down with the top of the chatbox, so it stays above the chat when it "
+                        + "opens/closes (like RuneLite's own above-chat anchors). Left and right, the box "
+                        + "still follows Pin box to window.");
+        pinToChatCheckBox.addActionListener(e -> saveChanges());
+        propertiesPanel.add(pinToChatCheckBox, c);
+
+        // Position
+        c.gridy++;
+        JPanel posPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        posPanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
+        String posTooltip = "Where the box is now: its top-left corner, in pixels from the top-left of the game window. "
+                + "Positive X goes right, positive Y goes down.";
+        xSpinner = createSpinner("X");
+        xSpinner.setToolTipText(posTooltip);
+        ySpinner = createSpinner("Y");
+        ySpinner.setToolTipText(posTooltip);
+        JLabel xLabel = new JLabel("X: ");
+        xLabel.setToolTipText(posTooltip);
+        JLabel yLabel = new JLabel("  Y: ");
+        yLabel.setToolTipText(posTooltip);
+        posPanel.add(xLabel);
+        posPanel.add(xSpinner);
+        posPanel.add(yLabel);
+        posPanel.add(ySpinner);
+        propertiesPanel.add(posPanel, c);
+
+        // Size
+        c.gridy++;
+        JPanel sizePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        sizePanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
+        String sizeTooltip = "Width and height of the anchor box, in pixels.";
+        widthSpinner = createSpinner("W");
+        widthSpinner.setToolTipText(sizeTooltip);
+        heightSpinner = createSpinner("H");
+        heightSpinner.setToolTipText(sizeTooltip);
+        JLabel wLabel = new JLabel("W: ");
+        wLabel.setToolTipText(sizeTooltip);
+        JLabel hLabel = new JLabel("  H: ");
+        hLabel.setToolTipText(sizeTooltip);
+        sizePanel.add(wLabel);
+        sizePanel.add(widthSpinner);
+        sizePanel.add(hLabel);
+        sizePanel.add(heightSpinner);
+        propertiesPanel.add(sizePanel, c);
+
+        // ---- Items in box: how the UI inside the box is arranged --------------------
+        c.gridy++;
+        propertiesPanel.add(sectionHeader("Items in box",
+                "How the UI you put in this box is arranged inside it."), c);
 
         // Alignment picker (3x3 grid)
         c.gridy++;
-        JLabel alignLabel = new JLabel("Alignment:");
-        alignLabel.setToolTipText("Where overlays are placed inside this anchor box.");
+        JLabel alignLabel = new JLabel("Align items in box:");
+        alignLabel.setToolTipText(
+                "<html>The corner or side of this box that the items inside it line up against.<br><br>"
+                        + "This does not move the box. For that, use <b>Pin box to window</b>.</html>");
         propertiesPanel.add(alignLabel, c);
         c.gridy++;
         AnchorAlignment[] alignGrid = {
@@ -272,15 +401,15 @@ public class AnchorCustomizerPanel extends PluginPanel {
                 AnchorAlignment.BOTTOM_LEFT, AnchorAlignment.BOTTOM_CENTER, AnchorAlignment.BOTTOM_RIGHT,
         };
         String[] alignCellTips = {
-                "Align overlays to the top-left of this box.",
-                "Align overlays to the top, horizontally centered.",
-                "Align overlays to the top-right of this box.",
-                "Align overlays to the left, vertically centered.",
-                "Align overlays to the center of this box.",
-                "Align overlays to the right, vertically centered.",
-                "Align overlays to the bottom-left of this box.",
-                "Align overlays to the bottom, horizontally centered.",
-                "Align overlays to the bottom-right of this box.",
+                "Line the items up against the top-left of this box.",
+                "Line the items up against the top, horizontally centered.",
+                "Line the items up against the top-right of this box.",
+                "Line the items up against the left, vertically centered.",
+                "Put the items in the center of this box.",
+                "Line the items up against the right, vertically centered.",
+                "Line the items up against the bottom-left of this box.",
+                "Line the items up against the bottom, horizontally centered.",
+                "Line the items up against the bottom-right of this box.",
         };
         alignmentPicker = new ArrowGridPicker<>(alignGrid, alignCellTips);
         alignmentPicker.setToolTipText(alignLabel.getToolTipText());
@@ -402,66 +531,6 @@ public class AnchorCustomizerPanel extends PluginPanel {
             saveChanges();
         });
 
-        // Enabled toggle (GitHub issue #18): a disabled anchor is hidden and
-        // click-through on the canvas, and its overlays float free until re-enabled.
-        c.gridy++;
-        enabledCheckBox = new JCheckBox("Enabled");
-        enabledCheckBox.setBackground(ColorScheme.DARK_GRAY_COLOR);
-        enabledCheckBox.setToolTipText(
-                "Uncheck to hide this anchor and release its overlays without losing their assignments — "
-                        + "re-enabling restores the previous layout.");
-        enabledCheckBox.addActionListener(e -> saveChanges());
-        propertiesPanel.add(enabledCheckBox, c);
-
-        // Pin-to-chat toggle (GitHub issue #17)
-        c.gridy++;
-        pinToChatCheckBox = new JCheckBox("Pin vertically to chatbox");
-        pinToChatCheckBox.setBackground(ColorScheme.DARK_GRAY_COLOR);
-        pinToChatCheckBox.setToolTipText(
-                "The box moves up and down with the top of the chatbox, so it stays above the chat when it "
-                        + "opens/closes (like RuneLite's own above-chat anchors). Horizontal position still "
-                        + "follows the constraint.");
-        pinToChatCheckBox.addActionListener(e -> saveChanges());
-        propertiesPanel.add(pinToChatCheckBox, c);
-
-        // Position
-        c.gridy++;
-        JPanel posPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        posPanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
-        String posTooltip = "Offset from the constraint corner, in pixels. Positive X goes right, positive Y goes down.";
-        xSpinner = createSpinner("X");
-        xSpinner.setToolTipText(posTooltip);
-        ySpinner = createSpinner("Y");
-        ySpinner.setToolTipText(posTooltip);
-        JLabel xLabel = new JLabel("X: ");
-        xLabel.setToolTipText(posTooltip);
-        JLabel yLabel = new JLabel("  Y: ");
-        yLabel.setToolTipText(posTooltip);
-        posPanel.add(xLabel);
-        posPanel.add(xSpinner);
-        posPanel.add(yLabel);
-        posPanel.add(ySpinner);
-        propertiesPanel.add(posPanel, c);
-
-        // Size
-        c.gridy++;
-        JPanel sizePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        sizePanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
-        String sizeTooltip = "Width and height of the anchor box, in pixels.";
-        widthSpinner = createSpinner("W");
-        widthSpinner.setToolTipText(sizeTooltip);
-        heightSpinner = createSpinner("H");
-        heightSpinner.setToolTipText(sizeTooltip);
-        JLabel wLabel = new JLabel("W: ");
-        wLabel.setToolTipText(sizeTooltip);
-        JLabel hLabel = new JLabel("  H: ");
-        hLabel.setToolTipText(sizeTooltip);
-        sizePanel.add(wLabel);
-        sizePanel.add(widthSpinner);
-        sizePanel.add(hLabel);
-        sizePanel.add(heightSpinner);
-        propertiesPanel.add(sizePanel, c);
-
         // Delete Button
         c.gridy++;
         JButton deleteButton = new JButton("Delete Region Anchor");
@@ -473,6 +542,66 @@ public class AnchorCustomizerPanel extends PluginPanel {
 
         add(propertiesPanel, BorderLayout.CENTER);
         add(buildSupportPanel(), BorderLayout.SOUTH);
+    }
+
+    /**
+     * The state of the pin in words: "Automatic: bottom right" (the plugin picks; that
+     * is the pin it has now) or "Manual: bottom left" (the pin stays).
+     */
+    static String pinStateText(boolean manual, AnchorConstraint pin) {
+        String name = (pin != null ? pin : AnchorConstraint.TOP_LEFT).label().toLowerCase();
+        return (manual ? "Manual: " : "Automatic: ") + name;
+    }
+
+    /**
+     * Paint Automatic / Manual and the pin grid for the mode that is selected now.
+     * Automatic: the pin's arrow is dimmed, because the plugin can change it.
+     */
+    private void showPinMode() {
+        boolean manual = pinManualButton.isSelected();
+        for (JToggleButton b : new JToggleButton[] { pinAutomaticButton, pinManualButton }) {
+            b.setBackground(b.isSelected() ? ColorScheme.BRAND_ORANGE : ColorScheme.DARKER_GRAY_COLOR);
+            b.setForeground(b.isSelected() ? Color.BLACK : Color.WHITE);
+        }
+        pinPicker.setSoftSelection(!manual);
+        AnchorConstraint pin = pinPicker.getSelectedValue();
+        pinNameLabel.setText(pin != null ? pin.label().toLowerCase() : "");
+        String state = pinStateText(manual, pin);
+        pinAutomaticButton.getAccessibleContext().setAccessibleDescription(state);
+        pinManualButton.getAccessibleContext().setAccessibleDescription(state);
+    }
+
+    private static final int ZONE_NONE = 0;
+    private static final int ZONE_ENABLE = 1;
+    private static final int ZONE_LOCK = 2;
+
+    /** Which clickable part of a list row is at this point: the switch, the padlock, or none. */
+    private int rowZone(java.awt.Point p) {
+        int idx = regionList.locationToIndex(p);
+        if (idx < 0 || idx >= listModel.size()) {
+            return ZONE_NONE;
+        }
+        java.awt.Rectangle cell = regionList.getCellBounds(idx, idx);
+        if (cell == null || !cell.contains(p)) {
+            return ZONE_NONE;
+        }
+        int fromRight = cell.x + cell.width - p.x;
+        if (fromRight <= LOCK_ZONE_WIDTH) {
+            return ZONE_LOCK;
+        }
+        return fromRight <= LOCK_ZONE_WIDTH + ENABLE_ZONE_WIDTH ? ZONE_ENABLE : ZONE_NONE;
+    }
+
+    /** A group title inside the properties: a line above it, and bold text. */
+    private static JLabel sectionHeader(String title, String tooltip) {
+        JLabel header = new JLabel(title);
+        header.setFont(header.getFont().deriveFont(java.awt.Font.BOLD));
+        header.setForeground(Color.WHITE);
+        header.setToolTipText(tooltip);
+        header.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, ColorScheme.MEDIUM_GRAY_COLOR),
+                new EmptyBorder(6, 0, 0, 0)));
+        return header;
     }
 
     /** "Having a problem?" section: copy diagnostics, report on GitHub, open the logs folder. */
@@ -620,8 +749,12 @@ public class AnchorCustomizerPanel extends PluginPanel {
         ySpinner.setValue(selectedRegion.getY());
         widthSpinner.setValue(selectedRegion.getWidth());
         heightSpinner.setValue(selectedRegion.getHeight());
-        constraintPicker.setSelectedValue(
-                selectedRegion.getConstraint() != null ? selectedRegion.getConstraint() : AnchorConstraint.TOP_LEFT);
+        // During a drag on the canvas this is the pin the box gets if it is dropped now,
+        // so the grid follows the pin line while the mouse button is still down.
+        AnchorConstraint pin = plugin.pinToShow(selectedRegion);
+        pinPicker.setSelectedValue(pin);
+        (selectedRegion.isManualPin() ? pinManualButton : pinAutomaticButton).setSelected(true);
+        showPinMode();
 
         AnchorAlignment currentAlign = selectedRegion.getAlignment() != null
                 ? selectedRegion.getAlignment() : AnchorAlignment.CENTER;
@@ -641,7 +774,6 @@ public class AnchorCustomizerPanel extends PluginPanel {
         updateFillDirectionVisibility();
         Integer spacing = selectedRegion.getSpacing();
         spacingComboBox.setSelectedItem(spacing == null ? DEFAULT_SPACING : Math.max(0, Math.min(MAX_SPACING, spacing)));
-        enabledCheckBox.setSelected(!selectedRegion.isDisabled());
         pinToChatCheckBox.setSelected(selectedRegion.isPinToChat());
         isUpdating = false;
 
@@ -676,11 +808,10 @@ public class AnchorCustomizerPanel extends PluginPanel {
         final int newY = (Integer) ySpinner.getValue();
         final int newW = (Integer) widthSpinner.getValue();
         final int newH = (Integer) heightSpinner.getValue();
-        AnchorConstraint newConstraint = constraintPicker.getSelectedValue();
-        if (newConstraint == null) newConstraint = AnchorConstraint.TOP_LEFT;
-        final AnchorConstraint finalConstraint = newConstraint;
-        final boolean pickedByHand = pinPickedByHand;
-        pinPickedByHand = false;
+        final boolean pinManual = pinManualButton.isSelected();
+        final AnchorConstraint pinPicked = pinPicker.getSelectedValue();
+        final boolean pinChosen = pinChosenByUser;
+        pinChosenByUser = false;
 
         AnchorAlignment picked = alignmentPicker.getSelectedValue();
         final AnchorAlignment newAlignment = picked != null ? picked : AnchorAlignment.CENTER;
@@ -689,7 +820,6 @@ public class AnchorCustomizerPanel extends PluginPanel {
         final AnchorFillDirection newFillDirection = pickedFill != null ? pickedFill : AnchorFillDirection.FORWARD;
         AnchorFillDirection pickedWrap = (AnchorFillDirection) wrapDirectionComboBox.getSelectedItem();
         final AnchorFillDirection newWrapDirection = pickedWrap != null ? pickedWrap : AnchorFillDirection.FORWARD;
-        final boolean newEnabled = enabledCheckBox.isSelected();
         final boolean newPinToChat = pinToChatCheckBox.isSelected();
         Integer pickedSpacing = (Integer) spacingComboBox.getSelectedItem();
         final Integer newSpacing = pickedSpacing == null || pickedSpacing == DEFAULT_SPACING ? null : pickedSpacing;
@@ -700,15 +830,27 @@ public class AnchorCustomizerPanel extends PluginPanel {
             r.setY(newY);
             r.setWidth(newW);
             r.setHeight(newH);
-            r.setConstraint(finalConstraint);
-            if (pickedByHand) {
-                r.setManualPin(true);
+            // The pin is only written when the user clicked the pin grid or Automatic /
+            // Manual. Any other save leaves it alone: the plugin may have just re-pinned
+            // the box.
+            if (pinChosen) {
+                if (pinManual) {
+                    if (pinPicked != null) {
+                        r.setConstraint(pinPicked);
+                    }
+                    r.setManualPin(true);
+                    r.setKeepAutoPin(false);
+                } else {
+                    // Automatic: the plugin picks the nearest pin now and on every move,
+                    // and never makes it manual by itself.
+                    r.setManualPin(false);
+                    r.setKeepAutoPin(true);
+                }
             }
             r.setAlignment(newAlignment);
             r.setStacking(newStacking);
             r.setFillDirection(newFillDirection);
             r.setWrapDirection(newWrapDirection);
-            r.setDisabled(!newEnabled);
             r.setPinToChat(newPinToChat);
             r.setSpacing(newSpacing);
         });
@@ -853,6 +995,7 @@ public class AnchorCustomizerPanel extends PluginPanel {
 
     private static class AnchorRegionListRenderer extends JPanel implements javax.swing.ListCellRenderer<AnchorRegion> {
         private final JLabel nameLabel = new JLabel();
+        private final JLabel enableLabel = new JLabel();
         private final JLabel lockLabel = new JLabel();
 
         public AnchorRegionListRenderer() {
@@ -863,8 +1006,15 @@ public class AnchorCustomizerPanel extends PluginPanel {
             lockLabel.setOpaque(false);
             lockLabel.setHorizontalAlignment(JLabel.CENTER);
             lockLabel.setPreferredSize(new Dimension(LOCK_ZONE_WIDTH - 6, 16));
+            enableLabel.setOpaque(false);
+            enableLabel.setHorizontalAlignment(JLabel.CENTER);
+            enableLabel.setPreferredSize(new Dimension(ENABLE_ZONE_WIDTH, 16));
+            JPanel icons = new JPanel(new BorderLayout());
+            icons.setOpaque(false);
+            icons.add(enableLabel, BorderLayout.WEST);
+            icons.add(lockLabel, BorderLayout.EAST);
             add(nameLabel, BorderLayout.CENTER);
-            add(lockLabel, BorderLayout.EAST);
+            add(icons, BorderLayout.EAST);
         }
 
         @Override
@@ -874,7 +1024,10 @@ public class AnchorCustomizerPanel extends PluginPanel {
 
             Color fg = isSelected ? Color.BLACK : Color.WHITE;
             setBackground(isSelected ? ColorScheme.BRAND_ORANGE : ColorScheme.DARKER_GRAY_COLOR);
-            nameLabel.setForeground(fg);
+            // An anchor that is off has a dimmed name.
+            boolean on = !value.isDisabled();
+            nameLabel.setForeground(on ? fg : (isSelected ? new Color(0, 0, 0, 130) : ColorScheme.MEDIUM_GRAY_COLOR));
+            enableLabel.setIcon(new SwitchIcon(on, isSelected));
 
             // Locked: solid icon in the row's foreground color. Unlocked: dimmed open
             // padlock so the toggle is discoverable without shouting.
@@ -883,6 +1036,55 @@ public class AnchorCustomizerPanel extends PluginPanel {
                     : (isSelected ? new Color(0, 0, 0, 110) : ColorScheme.MEDIUM_GRAY_COLOR);
             lockLabel.setIcon(new LockToggleIcon(value.isLocked(), iconColor));
             return this;
+        }
+    }
+
+    /**
+     * Painted on/off switch for the list rows, like the switches in RuneLite's own
+     * plugin list: the knob is at the right and the track is bright when the anchor is on.
+     */
+    private static class SwitchIcon implements javax.swing.Icon {
+        private final boolean on;
+        private final boolean onSelectedRow;
+
+        SwitchIcon(boolean on, boolean onSelectedRow) {
+            this.on = on;
+            this.onSelectedRow = onSelectedRow;
+        }
+
+        @Override
+        public void paintIcon(java.awt.Component c, java.awt.Graphics g, int x, int y) {
+            java.awt.Graphics2D g2 = (java.awt.Graphics2D) g.create();
+            g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
+                    java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+            int w = getIconWidth();
+            int h = getIconHeight();
+            // A selected row is orange, so the switch is drawn in black there.
+            Color track;
+            Color knob;
+            if (onSelectedRow) {
+                track = on ? new Color(0, 0, 0, 215) : new Color(0, 0, 0, 80);
+                knob = on ? ColorScheme.BRAND_ORANGE : new Color(0, 0, 0, 150);
+            } else {
+                track = on ? ColorScheme.BRAND_ORANGE : ColorScheme.MEDIUM_GRAY_COLOR;
+                knob = on ? Color.WHITE : ColorScheme.LIGHT_GRAY_COLOR;
+            }
+            g2.setColor(track);
+            g2.fillRoundRect(x, y, w, h, h, h);
+            int d = h - 4;
+            g2.setColor(knob);
+            g2.fillOval(on ? x + w - d - 2 : x + 2, y + 2, d, d);
+            g2.dispose();
+        }
+
+        @Override
+        public int getIconWidth() {
+            return 22;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return 12;
         }
     }
 

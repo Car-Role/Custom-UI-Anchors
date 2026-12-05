@@ -87,11 +87,17 @@ public class AnchorRegion {
     // when writing, so existing layouts are unchanged.
     private Integer spacing = null;
 
-    // False (the default, and what Gson yields for older data) = the plugin picks the
-    // constraint: when the user drops or moves the box, it is pinned to the nearest
-    // corner / edge / centre of the game window. True = the user picked the constraint
-    // in the side panel and it must be left alone.
+    // False (the default, and what Gson yields for older data) = automatic: the plugin
+    // picks the constraint. When the user drops or moves the box, it is pinned to the
+    // nearest corner / edge / centre of the game window. True = manual: the pin is left
+    // alone until the user changes it in the side panel. A pin becomes manual when the
+    // user picks one in the side panel, and when a session ends in which the box held
+    // UI and the user did not move it (AnchorCustomizerPlugin.settlePins).
     private volatile boolean manualPin = false;
+
+    // True = the user selected "Automatic" in the side panel: the plugin never makes
+    // this pin manual by itself.
+    private volatile boolean keepAutoPin = false;
 
     // Helper to get bounds as AWT Rectangle. Snapshots the four volatile fields in a
     // single call so callers get a self-consistent rectangle (still possible for x/y
@@ -135,6 +141,7 @@ public class AnchorRegion {
                 pinToChat,
                 (int) Math.round(originChatTop * fy),
                 spacing,
-                manualPin);
+                manualPin,
+                keepAutoPin);
     }
 }

@@ -41,7 +41,7 @@ public interface AnchorCustomizerConfig extends Config {
         return AnchorVisibility.HOTKEY_HELD;
     }
 
-    @ConfigItem(keyName = "showPinIndicator", name = "Show pin line", description = "While you drag an anchor box, or point at one with the drag hotkey held, draw a thin line from the box to the corner, edge or center of the game window it is pinned to. The box keeps its distance to that point when the window changes size. The plugin picks the pin when you drop the box, unless you set it yourself in the side panel.", position = 6)
+    @ConfigItem(keyName = "showPinIndicator", name = "Show pin line", description = "While you drag an anchor box, or point at one with the drag hotkey held, draw a dotted line from the box to the corner or side of the game window it is pinned to. The box keeps its distance to that point when the window changes size. The plugin picks the pin when you drop the box, unless the pin is set to Manual in the side panel (Pin box to window).", position = 6)
     default boolean showPinIndicator() {
         return true;
     }

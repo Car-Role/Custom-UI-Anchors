@@ -109,11 +109,16 @@ public class AnchorCustomizerOverlay extends Overlay {
     }
 
     // Marker size and how far it sits in from the canvas edge so it is never cut off.
-    private static final int PIN_DOT_RADIUS = 3;
+    private static final int PIN_DOT_RADIUS = 2;
     private static final int PIN_DOT_INSET = 5;
+    // The pin line is a hint, not a part of the layout: small dots, partly see-through,
+    // so a long line across the game view does not draw the eye away from the box.
+    private static final int PIN_LINE_ALPHA = 200;
+    private static final BasicStroke PIN_LINE_STROKE = new BasicStroke(2f, BasicStroke.CAP_ROUND,
+            BasicStroke.JOIN_ROUND, 1f, new float[] { 0.1f, 6f }, 0f);
 
     /**
-     * A thin line from the box's corner / edge midpoint / centre to the matching point
+     * A dotted line from the box's corner / edge midpoint / centre to the matching point
      * of the game window, with a small dot on the window's point.
      */
     private void drawPinIndicator(Graphics2D graphics, Rectangle box, AnchorConstraint pin, Color color) {
@@ -121,15 +126,18 @@ public class AnchorCustomizerOverlay extends Overlay {
         if (canvas == null || canvas.width <= 0 || canvas.height <= 0) {
             return;
         }
-        java.awt.Point from = pin.boxPoint(box);
-        java.awt.Point to = pin.canvasPoint(canvas.width, canvas.height, PIN_DOT_INSET);
+        paintPinIndicator(graphics, pin.boxPoint(box),
+                pin.canvasPoint(canvas.width, canvas.height, PIN_DOT_INSET), color);
+    }
 
+    static void paintPinIndicator(Graphics2D graphics, java.awt.Point from, java.awt.Point to, Color color) {
         java.awt.Stroke oldStroke = graphics.getStroke();
         Object oldHint = graphics.getRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING);
         graphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
-        graphics.setStroke(new BasicStroke(1));
-        graphics.setColor(color);
-        graphics.drawLine(from.x, from.y, to.x, to.y);
+        graphics.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), PIN_LINE_ALPHA));
+        graphics.setStroke(PIN_LINE_STROKE);
+        // Drawn from the window's point, so the dots stay still there while the box is dragged.
+        graphics.drawLine(to.x, to.y, from.x, from.y);
         graphics.fillOval(to.x - PIN_DOT_RADIUS, to.y - PIN_DOT_RADIUS, 2 * PIN_DOT_RADIUS + 1, 2 * PIN_DOT_RADIUS + 1);
         graphics.setStroke(oldStroke);
         graphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,

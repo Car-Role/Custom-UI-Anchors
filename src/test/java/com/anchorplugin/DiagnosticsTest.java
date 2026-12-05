@@ -121,6 +121,13 @@ public class DiagnosticsTest {
     }
 
     @Test
+    public void updateDateReadsSecondsNotMilliseconds() {
+        // The Plugin Hub gives seconds; read as milliseconds this showed "1970-01-21".
+        assertEquals("2025-11-16", AnchorCustomizerPlugin.updatedDate(1763251200L));
+        assertEquals("2025-11-16", AnchorCustomizerPlugin.updatedDate(1763251200000L));
+    }
+
+    @Test
     public void jsonLinesIsValidJsonWithOneObjectPerLine() {
         Gson g = new Gson().newBuilder().disableHtmlEscaping().create();
         JsonArray array = new JsonArray();

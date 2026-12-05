@@ -42,6 +42,9 @@ public class ArrowGridPicker<E> extends JPanel {
     private int selectedIndex = -1;
     private boolean suppressEvents = false;
     private boolean gridEnabled = true;
+    private boolean softSelection = false;
+    // Dimmed orange for a soft selection: "this is the value now, but nobody fixed it".
+    private static final Color SOFT_SELECTED = new Color(110, 72, 12);
 
     public ArrowGridPicker(E[] valuesInGridOrder, String[] cellTooltips) {
         if (valuesInGridOrder == null || valuesInGridOrder.length != 9) {
@@ -122,13 +125,29 @@ public class ArrowGridPicker<E> extends JPanel {
         updateVisuals();
     }
 
+    /**
+     * A soft selection is shown dimmed. Use it when the highlighted cell is a value the
+     * program picked and can change by itself (not a choice the user made).
+     */
+    public void setSoftSelection(boolean soft) {
+        this.softSelection = soft;
+        updateVisuals();
+    }
+
     private void updateVisuals() {
         for (int i = 0; i < buttons.length; i++) {
             JToggleButton btn = buttons[i];
             boolean sel = btn.isSelected() && gridEnabled;
-            if (sel) {
+            // RuneLite's look and feel (FlatLaf) has its own text colour for a selected
+            // toggle button and ignores setForeground there, so ask it by style too.
+            if (sel && softSelection) {
+                btn.setBackground(SOFT_SELECTED);
+                btn.setForeground(Color.WHITE);
+                btn.putClientProperty("FlatLaf.style", "selectedForeground: #ffffff");
+            } else if (sel) {
                 btn.setBackground(ColorScheme.BRAND_ORANGE);
                 btn.setForeground(Color.BLACK);
+                btn.putClientProperty("FlatLaf.style", "selectedForeground: #000000");
             } else {
                 btn.setBackground(ColorScheme.DARKER_GRAY_COLOR);
                 btn.setForeground(gridEnabled ? Color.WHITE : Color.GRAY);

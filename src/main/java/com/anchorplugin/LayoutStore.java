@@ -35,6 +35,8 @@ final class LayoutStore {
     static final String FIXED_ID = "fixed";
     static final String BEFORE_RESTORE_ID = "before-restore";
     static final String BEFORE_RESTORE_NAME = "Layout before the last restore";
+    static final String BEFORE_UPDATE_ID = "before-update";
+    static final String BEFORE_UPDATE_NAME = "Layout before the update";
     static final int VERSION = 1;
 
     static final String EXPORT_FORMAT = "custom-ui-anchors";
@@ -47,8 +49,11 @@ final class LayoutStore {
     AnchorLayout main;
     // The fixed-mode layout; null until fixed mode is first used.
     AnchorLayout fixed;
-    // Layouts the user can restore into main by hand: the old per-monitor profiles (only
-    // kept when there were several) and the layout replaced by the last restore.
+    // Layouts the user can restore into main by hand: the old per-monitor profiles (or,
+    // when there was only one layout, that layout as "Layout before the update") and the
+    // layout replaced by the last restore. They are restored exactly as saved — the
+    // one-time pin upgrade never runs on them — so a restore undoes everything the
+    // update changed.
     List<AnchorLayout> oldLayouts = new ArrayList<>();
 
     // Several old monitor profiles were migrated: the first login reads the monitor one
@@ -123,6 +128,9 @@ final class LayoutStore {
             if (displayKey.equals(l.getLegacyKey())) {
                 copyContent(l, main);
                 main.setLegacyKey(displayKey);
+                // This is still the update, not a restore by the user: the layout gets
+                // the one-time pin upgrade like any other migrated layout.
+                main.setRepinPending(true);
                 return true;
             }
         }
@@ -289,7 +297,8 @@ final class LayoutStore {
      * ({@code regionJson}), the per-monitor profile map ({@code regionProfiles}), and the
      * overlay tables all profiles shared ({@code overlayAssignments}, {@code overlayOrder}).
      *
-     * One resizable profile simply becomes the layout. With several, the layout starts
+     * One resizable profile simply becomes the layout; a copy is kept in
+     * {@link #oldLayouts} as "Layout before the update". With several, the layout starts
      * as the profile that was live last, every profile is kept in {@link #oldLayouts},
      * and {@link #legacyPickPending} asks the first login to switch to the profile of the
      * monitor in use. The "fixed" profile becomes the fixed-mode layout. The shared
@@ -335,6 +344,9 @@ final class LayoutStore {
             // at all, resizable mode starts as a copy of the fixed layout when first shown.
             s.main = migrated(MAIN_ID, "Layout", null, lastLive, assignments, order);
             s.main.setUnseeded(lastLive.isEmpty());
+            if (!lastLive.isEmpty()) {
+                s.oldLayouts.add(migrated(BEFORE_UPDATE_ID, BEFORE_UPDATE_NAME, null, lastLive, assignments, order));
+            }
         } else {
             String provisional = keys.get(0);
             for (String key : keys) {
@@ -350,10 +362,19 @@ final class LayoutStore {
                 }
                 s.legacyPickPending = true;
                 s.noticePending = true;
+            } else if (!profiles.get(provisional).isEmpty()) {
+                // One layout only: keep it too, so every user can undo the update from
+                // the Restore old layout menu.
+                s.oldLayouts.add(migrated(BEFORE_UPDATE_ID, BEFORE_UPDATE_NAME, provisional,
+                        profiles.get(provisional), assignments, order));
             }
         }
         if (fixedRegions != null) {
             s.fixed = migrated(FIXED_ID, "Fixed mode", null, fixedRegions, assignments, order);
+        }
+        // Old layouts are restored exactly as the older version saved them.
+        for (AnchorLayout old : s.oldLayouts) {
+            old.setRepinPending(false);
         }
         s.normalize();
         return s;

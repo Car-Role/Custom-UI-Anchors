@@ -182,7 +182,7 @@ public class AnchorFeaturesTest {
         AnchorRegion r = new AnchorRegion(2, "Box 2", 0, 0, 100, 100,
                 AnchorConstraint.TOP_LEFT, AnchorAlignment.CENTER, AnchorStacking.FILL_VERTICAL,
                 false, 0, 0, 765, 503, false, AnchorFillDirection.REVERSE, AnchorFillDirection.REVERSE, false, 0, null,
-                false);
+                false, false);
         AnchorRegion[] back = gson.fromJson(
                 gson.toJson(java.util.Collections.singletonList(r)), AnchorRegion[].class);
         assertEquals(AnchorFillDirection.REVERSE, back[0].getFillDirection());
@@ -253,7 +253,7 @@ public class AnchorFeaturesTest {
                 new AnchorRegion(1, "Box 1", 10, 20, 100, 100,
                         AnchorConstraint.TOP_LEFT, AnchorAlignment.CENTER,
                         AnchorStacking.VERTICAL, false, 10, 20, 765, 503,
-                        false, AnchorFillDirection.FORWARD, AnchorFillDirection.FORWARD, false, 0, null, false)));
+                        false, AnchorFillDirection.FORWARD, AnchorFillDirection.FORWARD, false, 0, null, false, false)));
         String oldExport = "{\"format\":\"custom-ui-anchors\",\"version\":1,\"regionJson\":" + regions
                 + ",\"regionProfiles\":{\"fixed\":[]},\"overlayAssignments\":{\"someOverlay\":1},"
                 + "\"overlayOrder\":{\"someOverlay\":0}}";

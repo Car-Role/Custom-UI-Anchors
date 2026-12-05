@@ -29,7 +29,7 @@ public class LayoutStoreTest {
     static AnchorRegion region(int id, String name, int x, int y, AnchorConstraint pin, int canvasW, int canvasH) {
         return new AnchorRegion(id, name, x, y, 100, 100, pin, AnchorAlignment.CENTER, AnchorStacking.VERTICAL,
                 false, x, y, canvasW, canvasH, false, AnchorFillDirection.FORWARD, AnchorFillDirection.FORWARD,
-                false, 0, null, false);
+                false, 0, null, false, false);
     }
 
     private String json(Object o) {
@@ -63,7 +63,19 @@ public class LayoutStoreTest {
                 "{\"a\":1,\"gone\":9}", "{\"a\":0,\"gone\":0}");
 
         assertEquals(2, s.main.getRegions().size());
-        assertTrue(s.oldLayouts.isEmpty());
+        // The layout is also kept exactly as it was, so the user can undo the update:
+        // old pins, and no pin upgrade when it is restored.
+        assertEquals(1, s.oldLayouts.size());
+        AnchorLayout before = s.old(LayoutStore.BEFORE_UPDATE_ID);
+        assertNotNull(before);
+        assertEquals(2, before.getRegions().size());
+        assertFalse(before.isRepinPending());
+        assertEquals(Integer.valueOf(1), before.getAssignments().get("a"));
+        assertTrue(s.restore(LayoutStore.BEFORE_UPDATE_ID));
+        assertFalse(s.main.isRepinPending());
+        assertEquals(AnchorConstraint.TOP_LEFT, s.main.getRegions().get(1).getConstraint());
+        s = LayoutStore.migrate(gson, json(regions), "{\"1920x1080\":" + json(regions) + "}",
+                "{\"a\":1,\"gone\":9}", "{\"a\":0,\"gone\":0}");
         assertFalse(s.legacyPickPending);
         assertFalse(s.noticePending);
         assertNull(s.fixed);
@@ -94,6 +106,9 @@ public class LayoutStoreTest {
         assertFalse(s.legacyPickPending);
         assertEquals(8, s.main.getRegions().size());
         assertEquals("BottomMid", s.main.getRegions().get(2).getName());
+        // The picked layout still gets the one-time pin upgrade; the kept old ones never do.
+        assertTrue(s.main.isRepinPending());
+        assertFalse(s.old("old-3440x1440").isRepinPending());
         // Each layout has its own overlay table: id 3 means BottomMid here...
         assertEquals(Integer.valueOf(3), s.main.getAssignments().get("motherlode"));
         assertEquals(Integer.valueOf(8), s.main.getAssignments().get("inventoryOverlay"));
@@ -179,6 +194,7 @@ public class LayoutStoreTest {
         assertFalse(legacy.main.isUnseeded());
         assertEquals(Integer.valueOf(4), legacy.main.getAssignments().get("x"));
         assertEquals(5, legacy.main.getNextRegionId());
+        assertNotNull(legacy.old(LayoutStore.BEFORE_UPDATE_ID));
 
         for (String empty : new String[] { null, "", "[]", "not json" }) {
             LayoutStore fresh = LayoutStore.migrate(gson, empty, empty, empty, empty);

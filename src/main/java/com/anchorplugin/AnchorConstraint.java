@@ -32,6 +32,31 @@ public enum AnchorConstraint {
         return grid[v][h];
     }
 
+    /** The name shown in the side panel: "Top left", "Top", "Center", "Bottom right", ... */
+    public String label() {
+        switch (this) {
+            case TOP_LEFT:
+                return "Top left";
+            case TOP_CENTER:
+                return "Top";
+            case TOP_RIGHT:
+                return "Top right";
+            case CENTER_LEFT:
+                return "Left";
+            case CENTER:
+                return "Center";
+            case CENTER_RIGHT:
+                return "Right";
+            case BOTTOM_LEFT:
+                return "Bottom left";
+            case BOTTOM_CENTER:
+                return "Bottom";
+            case BOTTOM_RIGHT:
+            default:
+                return "Bottom right";
+        }
+    }
+
     /** 0 = left, 1 = centre, 2 = right. */
     private int column() {
         switch (this) {
