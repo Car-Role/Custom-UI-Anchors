@@ -16,7 +16,6 @@ import java.awt.Toolkit;
 import java.util.List;
 import java.util.function.Consumer;
 import java.awt.datatransfer.DataFlavor;
-import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.Transferable;
 import javax.swing.BorderFactory;
 import javax.swing.ButtonGroup;
@@ -83,9 +82,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
 
     private AnchorRegion selectedRegion;
     private boolean isUpdating = false;
-    // Set when the user clicks the pin grid or Automatic / Manual. Only then does a save write
-    // the pin setting; every other save (name, X/Y, ...) leaves the pin to the plugin.
-    private boolean pinChosenByUser = false;
+    // The name the plugin last put in the name field. Different text there = the user is typing.
+    private String shownName = "";
 
     // "Restore old layout" submenu; only shown when there are old layouts to restore.
     private final javax.swing.JMenu restoreMenu;
@@ -145,10 +143,23 @@ public class AnchorCustomizerPanel extends PluginPanel {
                     return "Lock or unlock this anchor. A locked anchor can't be moved or resized on the canvas.";
                 }
                 if (zone == ZONE_ENABLE) {
-                    return "<html>Turn this anchor on or off.<br>Off: the box is hidden, and its overlays go back to their "
-                            + "own places.<br>The plugin remembers them. Turn the anchor on again and they come back.</html>";
+                    return "<html>Turn this anchor on or off.<br>Off: the box is hidden. Its overlays stay where they are, "
+                            + "but no longer follow the box.<br>The plugin remembers them. Turn the anchor on again and they "
+                            + "go back into the box.</html>";
+                }
+                int row = locationToIndex(e.getPoint());
+                if (row >= 0 && row < listModel.size() && getCellBounds(row, row).contains(e.getPoint())) {
+                    // The row shortens a long name, so the tooltip starts with the whole name.
+                    return "Box: " + listModel.get(row).getName() + ". " + super.getToolTipText(e);
                 }
                 return super.getToolTipText(e);
+            }
+
+            // A long name is shortened ("..."). Without this the row got wider than the side
+            // panel, and the switch and the padlock of every row were out of view.
+            @Override
+            public boolean getScrollableTracksViewportWidth() {
+                return true;
             }
         };
         regionList.setCellRenderer(new AnchorRegionListRenderer());
@@ -201,6 +212,7 @@ public class AnchorCustomizerPanel extends PluginPanel {
         });
 
         JScrollPane scrollPane = new JScrollPane(regionList);
+        scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scrollPane.setBackground(ColorScheme.DARKER_GRAY_COLOR);
         listContainer.add(scrollPane, BorderLayout.CENTER);
 
@@ -234,15 +246,15 @@ public class AnchorCustomizerPanel extends PluginPanel {
 
         // Name
         JLabel nameLabel = new JLabel("Name:");
-        nameLabel.setToolTipText("Display name for this anchor (only shown in this sidebar).");
+        nameLabel.setToolTipText("The name of this anchor. It is shown in the list above and on the box in the game.");
         propertiesPanel.add(nameLabel, c);
         c.gridy++;
         nameField = new JTextField();
-        nameField.setToolTipText("Display name for this anchor (only shown in this sidebar).");
-        nameField.addActionListener(e -> saveChanges());
+        nameField.setToolTipText(nameLabel.getToolTipText());
+        nameField.addActionListener(e -> commitName());
         nameField.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusLost(java.awt.event.FocusEvent evt) {
-                saveChanges();
+                commitName();
             }
         });
         propertiesPanel.add(nameField, c);
@@ -295,9 +307,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
             pinModeRow.add(b);
             b.addActionListener(e -> {
                 if (isUpdating) return;
-                pinChosenByUser = true;
                 showPinMode();
-                saveChanges();
+                savePin();
             });
         }
         propertiesPanel.add(pinModeRow, c);
@@ -326,9 +337,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
         pinPicker.setOnChange(v -> {
             if (isUpdating) return;
             pinManualButton.setSelected(true);
-            pinChosenByUser = true;
             showPinMode();
-            saveChanges();
+            savePin();
         });
         propertiesPanel.add(pinPicker, c);
 
@@ -340,7 +350,10 @@ public class AnchorCustomizerPanel extends PluginPanel {
                 "The box moves up and down with the top of the chatbox, so it stays above the chat when it "
                         + "opens/closes (like RuneLite's own above-chat anchors). Left and right, the box "
                         + "still follows Pin box to window.");
-        pinToChatCheckBox.addActionListener(e -> saveChanges());
+        pinToChatCheckBox.addActionListener(e -> {
+            final boolean on = pinToChatCheckBox.isSelected();
+            edit(r -> r.setPinToChat(on));
+        });
         propertiesPanel.add(pinToChatCheckBox, c);
 
         // Position
@@ -349,9 +362,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         posPanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
         String posTooltip = "Where the box is now: its top-left corner, in pixels from the top-left of the game window. "
                 + "Positive X goes right, positive Y goes down.";
-        xSpinner = createSpinner("X");
+        xSpinner = createSpinner(-50000, AnchorRegion::setX);
         xSpinner.setToolTipText(posTooltip);
-        ySpinner = createSpinner("Y");
+        ySpinner = createSpinner(-50000, AnchorRegion::setY);
         ySpinner.setToolTipText(posTooltip);
         JLabel xLabel = new JLabel("X: ");
         xLabel.setToolTipText(posTooltip);
@@ -368,9 +381,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         JPanel sizePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         sizePanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
         String sizeTooltip = "Width and height of the anchor box, in pixels.";
-        widthSpinner = createSpinner("W");
+        widthSpinner = createSpinner(AnchorRegion.MIN_SIZE, AnchorRegion::setWidth);
         widthSpinner.setToolTipText(sizeTooltip);
-        heightSpinner = createSpinner("H");
+        heightSpinner = createSpinner(AnchorRegion.MIN_SIZE, AnchorRegion::setHeight);
         heightSpinner.setToolTipText(sizeTooltip);
         JLabel wLabel = new JLabel("W: ");
         wLabel.setToolTipText(sizeTooltip);
@@ -413,10 +426,7 @@ public class AnchorCustomizerPanel extends PluginPanel {
         };
         alignmentPicker = new ArrowGridPicker<>(alignGrid, alignCellTips);
         alignmentPicker.setToolTipText(alignLabel.getToolTipText());
-        alignmentPicker.setOnChange(v -> {
-            if (isUpdating) return;
-            saveChanges();
-        });
+        alignmentPicker.setOnChange(v -> edit(r -> r.setAlignment(v != null ? v : AnchorAlignment.CENTER)));
         propertiesPanel.add(alignmentPicker, c);
 
         // Stacking
@@ -431,6 +441,15 @@ public class AnchorCustomizerPanel extends PluginPanel {
         c.gridy++;
         stackingComboBox = new JComboBox<>(AnchorStacking.values());
         stackingComboBox.setToolTipText(stackingLabel.getToolTipText());
+        stackingComboBox.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public java.awt.Component getListCellRendererComponent(JList<?> list, Object value,
+                    int index, boolean isSelected, boolean cellHasFocus) {
+                super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
+                setText(value instanceof AnchorStacking ? ((AnchorStacking) value).label() : "");
+                return this;
+            }
+        });
         // Listener attached after fillDirectionComboBox is constructed below (the
         // callback touches it, and a blank final can't be captured before assignment).
         propertiesPanel.add(stackingComboBox, c);
@@ -460,7 +479,10 @@ public class AnchorCustomizerPanel extends PluginPanel {
                 return this;
             }
         });
-        fillDirectionComboBox.addActionListener(e -> saveChanges());
+        fillDirectionComboBox.addActionListener(e -> {
+            final AnchorFillDirection picked = (AnchorFillDirection) fillDirectionComboBox.getSelectedItem();
+            edit(r -> r.setFillDirection(picked != null ? picked : AnchorFillDirection.FORWARD));
+        });
         propertiesPanel.add(fillDirectionComboBox, c);
 
         // Wrap direction (GitHub issue #24): the cross axis — which way new
@@ -487,7 +509,10 @@ public class AnchorCustomizerPanel extends PluginPanel {
                 return this;
             }
         });
-        wrapDirectionComboBox.addActionListener(e -> saveChanges());
+        wrapDirectionComboBox.addActionListener(e -> {
+            final AnchorFillDirection picked = (AnchorFillDirection) wrapDirectionComboBox.getSelectedItem();
+            edit(r -> r.setWrapDirection(picked != null ? picked : AnchorFillDirection.FORWARD));
+        });
         propertiesPanel.add(wrapDirectionComboBox, c);
 
         // Per-anchor spacing (GitHub issue #30): the gap between items stacked in this
@@ -518,7 +543,10 @@ public class AnchorCustomizerPanel extends PluginPanel {
                 return this;
             }
         });
-        spacingComboBox.addActionListener(e -> saveChanges());
+        spacingComboBox.addActionListener(e -> {
+            final Integer picked = (Integer) spacingComboBox.getSelectedItem();
+            edit(r -> r.setSpacing(picked == null || picked == DEFAULT_SPACING ? null : picked));
+        });
         propertiesPanel.add(spacingComboBox, c);
 
         // Switching stacking mode flips the fill/wrap axis labels and may
@@ -528,13 +556,14 @@ public class AnchorCustomizerPanel extends PluginPanel {
             updateFillDirectionVisibility();
             fillDirectionComboBox.repaint();
             wrapDirectionComboBox.repaint();
-            saveChanges();
+            final AnchorStacking picked = (AnchorStacking) stackingComboBox.getSelectedItem();
+            edit(r -> r.setStacking(picked));
         });
 
         // Delete Button
         c.gridy++;
         JButton deleteButton = new JButton("Delete Region Anchor");
-        deleteButton.setToolTipText("Permanently delete this anchor. Overlays assigned to it will be released back to free-floating.");
+        deleteButton.setToolTipText("Delete this anchor for good. The overlays in it stay where they are and no longer follow a box.");
         deleteButton.setBackground(Color.RED.darker());
         deleteButton.setForeground(Color.WHITE);
         deleteButton.addActionListener(e -> deleteSelectedRegion());
@@ -641,7 +670,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         String os = System.getProperty("os.name", "").toLowerCase();
         boolean windows = os.contains("win");
         String path = windows ? "%USERPROFILE%\\.runelite\\logs" : "~/.runelite/logs";
-        DiagnosticsDialog.copy(path);
+        if (!copyOrWarn(path)) {
+            return;
+        }
         String howTo = windows ? "Press Win+R, paste it and press Enter."
                 : os.contains("mac") ? "In Finder press Cmd+Shift+G, paste it and press Enter."
                 : "Paste it into your file manager's location bar.";
@@ -669,24 +700,46 @@ public class AnchorCustomizerPanel extends PluginPanel {
 
     private void reportIssue() {
         withReport(report -> {
-            DiagnosticsDialog.copy(report);
+            boolean copied = DiagnosticsDialog.copy(report);
             plugin.openIssueForm(report);
-            JOptionPane.showMessageDialog(this,
-                    "The diagnostics are on your clipboard. If the Diagnostics box on GitHub is empty, paste them there.\n"
+            JOptionPane.showMessageDialog(this, !copied ? CLIPBOARD_BUSY
+                    + "\nThe GitHub form is open in your browser. Use Copy diagnostics to try the copy again."
+                    : "The diagnostics are on your clipboard. If the Diagnostics box on GitHub is empty, paste them there.\n"
                             + "Videos and screenshots help a lot.",
                     "Custom UI Anchors", JOptionPane.INFORMATION_MESSAGE);
         });
     }
 
-    private JSpinner createSpinner(String title) {
+    private static final String CLIPBOARD_BUSY = "Couldn't copy: another program is using the clipboard. Please try again.";
+
+    /** Copy text to the clipboard, or tell the user that it did not work. */
+    private boolean copyOrWarn(String text) {
+        if (DiagnosticsDialog.copy(text)) {
+            return true;
+        }
+        JOptionPane.showMessageDialog(this, CLIPBOARD_BUSY, "Custom UI Anchors", JOptionPane.ERROR_MESSAGE);
+        return false;
+    }
+
+    private JSpinner createSpinner(int min, java.util.function.BiConsumer<AnchorRegion, Integer> setter) {
         // Range widened to comfortably cover ultra-wide and multi-monitor canvas sizes.
-        JSpinner spinner = new JSpinner(new SpinnerNumberModel(0, -50000, 50000, 1));
+        JSpinner spinner = new JSpinner(new SpinnerNumberModel(Math.max(min, 0), min, 50000, 1));
         spinner.setPreferredSize(new Dimension(85, 25));
-        spinner.addChangeListener(e -> saveChanges());
+        spinner.addChangeListener(e -> {
+            final int value = (Integer) spinner.getValue();
+            edit(r -> setter.accept(r, value));
+        });
         return spinner;
     }
 
+    /** The side panel was opened: boxes can have moved since it was last shown. */
+    @Override
+    public void onActivate() {
+        refreshPropertiesUI();
+    }
+
     public void updateList(List<AnchorRegion> regions) {
+        commitPendingEdits();
         isUpdating = true;
         AnchorRegion currentlySelected = selectedRegion;
 
@@ -725,6 +778,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         if (isUpdating)
             return;
 
+        if (region != selectedRegion) {
+            commitPendingEdits();
+        }
         this.selectedRegion = region;
 
         // Sync selection in list if set externally
@@ -737,6 +793,37 @@ public class AnchorCustomizerPanel extends PluginPanel {
         refreshPropertiesUI();
     }
 
+    // The anchor whose values the fields show.
+    private AnchorRegion shownFor = null;
+
+    /** Save what the user typed but did not confirm with Enter, before the fields show something else. */
+    private void commitPendingEdits() {
+        if (selectedRegion == null || isUpdating || shownFor != selectedRegion) {
+            return;
+        }
+        commitName();
+        for (JSpinner s : new JSpinner[] { xSpinner, ySpinner, widthSpinner, heightSpinner }) {
+            try {
+                s.commitEdit(); // tells the spinner's own listener when the number changed
+            } catch (java.text.ParseException ex) {
+                // not a number: the field goes back to the saved value
+            }
+        }
+    }
+
+    private void commitName() {
+        final String typed = nameField.getText().trim();
+        if (isUpdating || selectedRegion == null || shownFor != selectedRegion || typed.equals(shownName)) {
+            return;
+        }
+        if (typed.isEmpty()) {
+            nameField.setText(shownName);
+            return;
+        }
+        shownName = typed;
+        edit(r -> r.setName(typed));
+    }
+
     private void refreshPropertiesUI() {
         if (selectedRegion == null) {
             propertiesPanel.setVisible(false);
@@ -744,7 +831,14 @@ public class AnchorCustomizerPanel extends PluginPanel {
         }
 
         isUpdating = true; // Prevent loop
-        nameField.setText(selectedRegion.getName());
+        // Leave a name alone that the user is typing right now.
+        if (shownFor != selectedRegion || !nameField.isFocusOwner() || nameField.getText().equals(shownName)) {
+            shownFor = selectedRegion;
+            shownName = selectedRegion.getName() != null ? selectedRegion.getName() : "";
+            if (!nameField.getText().equals(shownName)) {
+                nameField.setText(shownName);
+            }
+        }
         xSpinner.setValue(selectedRegion.getX());
         ySpinner.setValue(selectedRegion.getY());
         widthSpinner.setValue(selectedRegion.getWidth());
@@ -797,78 +891,51 @@ public class AnchorCustomizerPanel extends PluginPanel {
         propertiesPanel.revalidate();
     }
 
-    private void saveChanges() {
-        if (selectedRegion == null || isUpdating)
+    /**
+     * Change one setting of the selected anchor. Only that setting is written: the box can
+     * have moved since the fields were filled in (window resized, chat opened), and writing
+     * every field moved it back to its old place.
+     */
+    private void edit(Consumer<AnchorRegion> change) {
+        if (selectedRegion == null || isUpdating) {
             return;
+        }
+        plugin.updateRegion(selectedRegion, change);
+        // Repaint for a new name, after the change ran on the client thread.
+        plugin.runAfterEdits(regionList::repaint);
+    }
 
-        // Snapshot values off the EDT fields before handing the mutation to the client
-        // thread, so Swing can't update the spinners mid-apply.
-        final String newName = nameField.getText();
-        final int newX = (Integer) xSpinner.getValue();
-        final int newY = (Integer) ySpinner.getValue();
-        final int newW = (Integer) widthSpinner.getValue();
-        final int newH = (Integer) heightSpinner.getValue();
-        final boolean pinManual = pinManualButton.isSelected();
-        final AnchorConstraint pinPicked = pinPicker.getSelectedValue();
-        final boolean pinChosen = pinChosenByUser;
-        pinChosenByUser = false;
-
-        AnchorAlignment picked = alignmentPicker.getSelectedValue();
-        final AnchorAlignment newAlignment = picked != null ? picked : AnchorAlignment.CENTER;
-        final AnchorStacking newStacking = (AnchorStacking) stackingComboBox.getSelectedItem();
-        AnchorFillDirection pickedFill = (AnchorFillDirection) fillDirectionComboBox.getSelectedItem();
-        final AnchorFillDirection newFillDirection = pickedFill != null ? pickedFill : AnchorFillDirection.FORWARD;
-        AnchorFillDirection pickedWrap = (AnchorFillDirection) wrapDirectionComboBox.getSelectedItem();
-        final AnchorFillDirection newWrapDirection = pickedWrap != null ? pickedWrap : AnchorFillDirection.FORWARD;
-        final boolean newPinToChat = pinToChatCheckBox.isSelected();
-        Integer pickedSpacing = (Integer) spacingComboBox.getSelectedItem();
-        final Integer newSpacing = pickedSpacing == null || pickedSpacing == DEFAULT_SPACING ? null : pickedSpacing;
-
-        plugin.updateRegion(selectedRegion, r -> {
-            r.setName(newName);
-            r.setX(newX);
-            r.setY(newY);
-            r.setWidth(newW);
-            r.setHeight(newH);
-            // The pin is only written when the user clicked the pin grid or Automatic /
-            // Manual. Any other save leaves it alone: the plugin may have just re-pinned
-            // the box.
-            if (pinChosen) {
-                if (pinManual) {
-                    if (pinPicked != null) {
-                        r.setConstraint(pinPicked);
-                    }
-                    r.setManualPin(true);
-                    r.setKeepAutoPin(false);
-                } else {
-                    // Automatic: the plugin picks the nearest pin now and on every move,
-                    // and never makes it manual by itself.
-                    r.setManualPin(false);
-                    r.setKeepAutoPin(true);
+    /** The user clicked the pin grid, Automatic or Manual. */
+    private void savePin() {
+        final boolean manual = pinManualButton.isSelected();
+        final AnchorConstraint picked = pinPicker.getSelectedValue();
+        edit(r -> {
+            if (manual) {
+                if (picked != null) {
+                    r.setConstraint(picked);
                 }
+                r.setManualPin(true);
+                r.setKeepAutoPin(false);
+            } else {
+                // Automatic: the plugin picks the nearest pin now and on every move,
+                // and never makes it manual by itself.
+                r.setManualPin(false);
+                r.setKeepAutoPin(true);
             }
-            r.setAlignment(newAlignment);
-            r.setStacking(newStacking);
-            r.setFillDirection(newFillDirection);
-            r.setWrapDirection(newWrapDirection);
-            r.setPinToChat(newPinToChat);
-            r.setSpacing(newSpacing);
         });
-        regionList.repaint(); // Repaint list for name changes
     }
 
     /** Export the whole layout to the system clipboard (GitHub issue #23). */
     private void exportLayout() {
-        String json = plugin.exportLayoutJson();
-        if (json == null) {
-            JOptionPane.showMessageDialog(this, "Layout export failed — see client logs.",
-                    "Custom UI Anchors", JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-        Toolkit.getDefaultToolkit().getSystemClipboard()
-                .setContents(new StringSelection(json), null);
-        JOptionPane.showMessageDialog(this, "Layout copied to clipboard",
-                "Custom UI Anchors", JOptionPane.INFORMATION_MESSAGE);
+        plugin.exportLayoutJson(json -> {
+            if (json == null) {
+                JOptionPane.showMessageDialog(this, "The export did not work. See client.log.",
+                        "Custom UI Anchors", JOptionPane.ERROR_MESSAGE);
+            } else if (copyOrWarn(json)) {
+                JOptionPane.showMessageDialog(this, "Layout copied to clipboard",
+                        "Custom UI Anchors", JOptionPane.INFORMATION_MESSAGE);
+            }
+        });
     }
 
     /** Import a layout from the system clipboard, replacing all current anchors. */
@@ -887,7 +954,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
             return;
         }
         int choice = JOptionPane.showConfirmDialog(this,
-                "This replaces ALL anchors and overlay assignments in the current RuneLite profile. Continue?",
+                "This replaces ALL anchors and overlay assignments in the current RuneLite profile.\n"
+                        + "Your current layout is kept in this menu, under Restore old layout. Continue?",
                 "Import layout", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
         if (choice != JOptionPane.OK_OPTION) {
             return;
@@ -904,7 +972,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         for (int i = 0; i < ids.size(); i++) {
             final String id = ids.get(i);
             final String label = labels.get(i);
-            JMenuItem item = new JMenuItem(label);
+            JMenuItem item = new JMenuItem();
+            item.putClientProperty("html.disable", true); // the name can come from an imported layout
+            item.setText(label);
             item.addActionListener(e -> restoreOldLayout(id, label));
             restoreMenu.add(item);
         }
@@ -922,9 +992,18 @@ public class AnchorCustomizerPanel extends PluginPanel {
     }
 
     private void deleteSelectedRegion() {
-        if (selectedRegion != null) {
-            plugin.deleteRegion(selectedRegion);
-            setSelectedRegion(null);
+        final AnchorRegion region = selectedRegion;
+        if (region == null) {
+            return;
+        }
+        int overlays = plugin.countOverlaysIn(region);
+        int choice = JOptionPane.showConfirmDialog(this,
+                "Delete the box \"" + region.getName() + "\"?"
+                        + (overlays == 0 ? "" : "\nIt holds " + overlays + (overlays == 1 ? " overlay. It stays" : " overlays. They stay")
+                        + " on the screen but no longer follow" + (overlays == 1 ? "s" : "") + " a box."),
+                "Delete anchor", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (choice == JOptionPane.OK_OPTION) {
+            plugin.deleteRegion(region);
         }
     }
 
@@ -1002,6 +1081,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
             super(new BorderLayout());
             setOpaque(true);
             setBorder(new EmptyBorder(5, 10, 5, 6));
+            // A name from an imported layout is plain text, never HTML (which could load a picture).
+            nameLabel.putClientProperty("html.disable", true);
             nameLabel.setOpaque(false);
             lockLabel.setOpaque(false);
             lockLabel.setHorizontalAlignment(JLabel.CENTER);

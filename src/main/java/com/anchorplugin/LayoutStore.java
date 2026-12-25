@@ -37,6 +37,14 @@ final class LayoutStore {
     static final String BEFORE_RESTORE_NAME = "Layout before the last restore";
     static final String BEFORE_UPDATE_ID = "before-update";
     static final String BEFORE_UPDATE_NAME = "Layout before the update";
+    static final String BEFORE_IMPORT_ID = "before-import";
+    static final String BEFORE_IMPORT_NAME = "Layout before the last import";
+    static final String FIXED_BEFORE_IMPORT_ID = "fixed-before-import";
+    static final String FIXED_BEFORE_IMPORT_NAME = "Fixed mode layout before the last import";
+    static final String BEFORE_RESET_ID = "before-reset";
+    static final String BEFORE_RESET_NAME = "Layout before the settings reset";
+    static final String BEFORE_PICK_ID = "before-first-login";
+    static final String BEFORE_PICK_NAME = "Layout edited before the first login";
     static final int VERSION = 1;
 
     static final String EXPORT_FORMAT = "custom-ui-anchors";
@@ -103,29 +111,94 @@ final class LayoutStore {
         if (source == null) {
             return false;
         }
-        AnchorLayout backup = newLayout(BEFORE_RESTORE_ID, BEFORE_RESTORE_NAME);
-        copyContent(main, backup);
         AnchorLayout content = newLayout(null, null);
         copyContent(source, content); // source may be the backup slot we are about to replace
-        oldLayouts.removeIf(l -> BEFORE_RESTORE_ID.equals(l.getId()));
-        oldLayouts.add(backup);
+        keepOld(BEFORE_RESTORE_ID, BEFORE_RESTORE_NAME, main);
         copyContent(content, main);
         main.setLegacyKey(source.getLegacyKey());
         return true;
     }
 
+    /** Keep a copy of a layout in the restore menu, replacing the one kept there before under this id. */
+    void keepOld(String id, String name, AnchorLayout content) {
+        AnchorLayout backup = newLayout(id, name);
+        copyContent(content, backup);
+        oldLayouts.removeIf(l -> id.equals(l.getId()));
+        oldLayouts.add(backup);
+    }
+
+    /**
+     * An empty store that still has everything of {@code previous} in the restore menu.
+     * Used when the user resets the plugin's settings.
+     */
+    static LayoutStore emptyKeeping(LayoutStore previous) {
+        LayoutStore s = new LayoutStore();
+        s.normalize();
+        if (previous != null) {
+            s.oldLayouts.addAll(previous.oldLayouts);
+            if (previous.main != null && !previous.main.getRegions().isEmpty()) {
+                s.keepOld(BEFORE_RESET_ID, BEFORE_RESET_NAME, previous.main);
+            }
+        }
+        return s;
+    }
+
+    /**
+     * An import replaces the layout. Keep what it replaces: the layout and the fixed-mode
+     * layout go to the restore menu, and so do the old layouts that were already there. An
+     * import without a fixed-mode layout leaves the fixed-mode layout alone.
+     */
+    void keepReplacedBy(LayoutStore previous) {
+        if (previous == null) {
+            return;
+        }
+        Set<String> own = new HashSet<>();
+        for (AnchorLayout l : previous.oldLayouts) {
+            own.add(l.getId());
+        }
+        for (AnchorLayout l : oldLayouts) {
+            if (own.contains(l.getId())) {
+                l.setId(l.getId() + "-imported");
+                own.add(l.getId());
+            }
+        }
+        Set<String> imported = new HashSet<>();
+        for (AnchorLayout l : oldLayouts) {
+            imported.add(l.getId());
+        }
+        for (AnchorLayout l : previous.oldLayouts) {
+            if (!imported.contains(l.getId())) {
+                oldLayouts.add(l);
+            }
+        }
+        if (previous.main != null && !previous.main.getRegions().isEmpty()) {
+            keepOld(BEFORE_IMPORT_ID, BEFORE_IMPORT_NAME, previous.main);
+        }
+        if (previous.fixed != null) {
+            if (fixed == null) {
+                fixed = previous.fixed;
+            } else if (!previous.fixed.getRegions().isEmpty()) {
+                keepOld(FIXED_BEFORE_IMPORT_ID, FIXED_BEFORE_IMPORT_NAME, previous.fixed);
+            }
+        }
+    }
+
     /**
      * One-time pick after the migration: make the old profile of the monitor in use the
-     * layout. Returns true when the layout's content changed. No backup is taken — the
-     * provisional content it replaces is itself still in {@link #oldLayouts}.
+     * layout. Returns true when the layout's content changed. The provisional content it
+     * replaces is itself still in {@link #oldLayouts}, so a copy is only kept when the user
+     * already {@code edited} it (in the side panel, before the first login).
      */
-    boolean pickLegacy(String displayKey) {
+    boolean pickLegacy(String displayKey, boolean edited) {
         legacyPickPending = false;
         if (displayKey == null || displayKey.equals(main.getLegacyKey())) {
             return false;
         }
         for (AnchorLayout l : oldLayouts) {
             if (displayKey.equals(l.getLegacyKey())) {
+                if (edited) {
+                    keepOld(BEFORE_PICK_ID, BEFORE_PICK_NAME, main);
+                }
                 copyContent(l, main);
                 main.setLegacyKey(displayKey);
                 // This is still the update, not a restore by the user: the layout gets
@@ -186,7 +259,8 @@ final class LayoutStore {
                 continue;
             }
             normalizeLayout(l);
-            if (l.getName() == null || l.getName().trim().isEmpty()) {
+            l.setName(oneLine(l.getName()));
+            if (l.getName().isEmpty()) {
                 l.setName(l.getLegacyKey() != null ? l.getLegacyKey() : "Old layout");
             }
             kept.add(l);
@@ -195,6 +269,11 @@ final class LayoutStore {
         if (oldLayouts.isEmpty()) {
             legacyPickPending = false;
         }
+    }
+
+    /** A name without line breaks or other control characters (it can come from an imported layout). */
+    private static String oneLine(String name) {
+        return name == null ? "" : name.replaceAll("\\p{Cntrl}+", " ").trim();
     }
 
     private static void normalizeLayout(AnchorLayout l) {
@@ -242,8 +321,8 @@ final class LayoutStore {
             if (r.getWrapDirection() == null) r.setWrapDirection(AnchorFillDirection.FORWARD);
 
             // Defensive validation against corrupt/old config data
-            if (r.getWidth() < 10) r.setWidth(10);
-            if (r.getHeight() < 10) r.setHeight(10);
+            if (r.getWidth() < AnchorRegion.MIN_SIZE) r.setWidth(AnchorRegion.MIN_SIZE);
+            if (r.getHeight() < AnchorRegion.MIN_SIZE) r.setHeight(AnchorRegion.MIN_SIZE);
 
             // De-duplicate ids: the first occurrence keeps its id; later duplicates (or
             // non-positive ids) get the next positive int no anchor in the list uses.
@@ -257,10 +336,8 @@ final class LayoutStore {
             seen.add(id);
 
             // Default name if missing, so the list renderer never shows null/empty
-            String name = r.getName();
-            if (name == null || name.isEmpty()) {
-                r.setName("Box " + id);
-            }
+            String name = oneLine(r.getName());
+            r.setName(name.isEmpty() ? "Box " + id : name);
 
             result.add(r);
         }
@@ -348,12 +425,19 @@ final class LayoutStore {
                 s.oldLayouts.add(migrated(BEFORE_UPDATE_ID, BEFORE_UPDATE_NAME, null, lastLive, assignments, order));
             }
         } else {
-            String provisional = keys.get(0);
-            for (String key : keys) {
-                if (sameAnchors(normalizeRegions(deepCopy(profiles.get(key))), lastLive)) {
-                    provisional = key;
-                    break;
+            // The profile that was live last. Profiles were often seeded from each other, so
+            // names alone can match several: prefer the one with the same positions too.
+            String provisional = null;
+            for (boolean positionsToo : new boolean[] { true, false }) {
+                for (String key : keys) {
+                    if (provisional == null
+                            && sameAnchors(normalizeRegions(deepCopy(profiles.get(key))), lastLive, positionsToo)) {
+                        provisional = key;
+                    }
                 }
+            }
+            if (provisional == null) {
+                provisional = keys.get(0);
             }
             s.main = migrated(MAIN_ID, "Layout", provisional, profiles.get(provisional), assignments, order);
             if (keys.size() > 1) {
@@ -407,16 +491,20 @@ final class LayoutStore {
         return l;
     }
 
-    private static boolean sameAnchors(List<AnchorRegion> a, List<AnchorRegion> b) {
+    private static String anchorKey(AnchorRegion r, boolean positionToo) {
+        return r.getId() + ":" + r.getName() + (positionToo ? ":" + r.getBounds() : "");
+    }
+
+    private static boolean sameAnchors(List<AnchorRegion> a, List<AnchorRegion> b, boolean positionsToo) {
         if (a.size() != b.size() || a.isEmpty()) {
             return false;
         }
         Set<String> names = new HashSet<>();
         for (AnchorRegion r : a) {
-            names.add(r.getId() + ":" + r.getName());
+            names.add(anchorKey(r, positionsToo));
         }
         for (AnchorRegion r : b) {
-            if (!names.contains(r.getId() + ":" + r.getName())) {
+            if (!names.contains(anchorKey(r, positionsToo))) {
                 return false;
             }
         }
@@ -450,30 +538,40 @@ final class LayoutStore {
         return root;
     }
 
-    /** Rebuild a store from an export of either version. Never returns null. */
+    /**
+     * Rebuild a store from an export of either version. Never returns null. Throws a
+     * RuntimeException when any part is damaged: an import replaces everything, so half a
+     * layout is worse than none.
+     */
     static LayoutStore fromExport(Gson gson, JsonObject root) {
-        JsonElement layoutEl = root.get("layout");
-        if (layoutEl != null && layoutEl.isJsonObject()) {
+        if (root.has("layout")) {
             LayoutStore s = new LayoutStore();
-            try {
-                s.main = gson.fromJson(layoutEl, AnchorLayout.class);
-                JsonElement fixedEl = root.get("fixedLayout");
-                if (fixedEl != null && fixedEl.isJsonObject()) {
-                    s.fixed = gson.fromJson(fixedEl, AnchorLayout.class);
-                }
-                JsonElement oldEl = root.get("oldLayouts");
-                if (oldEl != null && oldEl.isJsonArray()) {
-                    List<AnchorLayout> old = gson.fromJson(oldEl, new TypeToken<List<AnchorLayout>>() { }.getType());
-                    if (old != null) {
-                        s.oldLayouts = old;
-                    }
-                }
-            } catch (RuntimeException e) {
-                // keep whatever parsed; normalize() fills in the rest
+            JsonElement layoutEl = root.get("layout");
+            if (!layoutEl.isJsonObject() || !layoutEl.getAsJsonObject().has("regions")
+                    || !layoutEl.getAsJsonObject().get("regions").isJsonArray()) {
+                throw new IllegalArgumentException("no anchor list in the layout");
+            }
+            s.main = gson.fromJson(layoutEl, AnchorLayout.class);
+            JsonElement fixedEl = root.get("fixedLayout");
+            if (fixedEl != null && !fixedEl.isJsonNull()) {
+                s.fixed = gson.fromJson(fixedEl, AnchorLayout.class);
+            }
+            JsonElement oldEl = root.get("oldLayouts");
+            if (oldEl != null && !oldEl.isJsonNull()) {
+                s.oldLayouts = gson.fromJson(oldEl, new TypeToken<List<AnchorLayout>>() { }.getType());
             }
             s.normalize();
             return s;
         }
+        if (!root.has("regionJson") && !root.has("regionProfiles")) {
+            throw new IllegalArgumentException("no layout in the export");
+        }
+        // migrate() reads damaged parts as empty, so check them here first.
+        gson.fromJson(root.get("regionJson"), new TypeToken<List<AnchorRegion>>() { }.getType());
+        gson.fromJson(root.get("regionProfiles"),
+                new TypeToken<LinkedHashMap<String, List<AnchorRegion>>>() { }.getType());
+        gson.fromJson(root.get("overlayAssignments"), new TypeToken<LinkedHashMap<String, Integer>>() { }.getType());
+        gson.fromJson(root.get("overlayOrder"), new TypeToken<LinkedHashMap<String, Integer>>() { }.getType());
         // Version 1: the four raw blobs. Imported layouts were chosen by the user, so
         // there is no update-day notice — but the monitor pick still applies.
         LayoutStore s = migrate(gson, child(gson, root, "regionJson"), child(gson, root, "regionProfiles"),

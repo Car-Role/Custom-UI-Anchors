@@ -32,8 +32,14 @@ final class DiagnosticsDialog {
     private DiagnosticsDialog() {
     }
 
-    static void copy(String text) {
-        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
+    /** Copy text to the clipboard. False when another program has the clipboard open (Windows). */
+    static boolean copy(String text) {
+        try {
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
+            return true;
+        } catch (IllegalStateException e) {
+            return false;
+        }
     }
 
     static void show(Component parent, String report, Consumer<String> openIssueForm) {
@@ -47,7 +53,7 @@ final class DiagnosticsDialog {
         dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
 
         JLabel intro = new JLabel("<html>Paste this into your GitHub issue. Your account name and folders are left out,"
-                + " and nothing is sent anywhere until you submit it.</html>");
+                + " and nothing is posted until you submit the form.</html>");
         intro.setBorder(BorderFactory.createEmptyBorder(0, 0, 8, 0));
 
         JTextArea text = new JTextArea(report);
@@ -67,8 +73,7 @@ final class DiagnosticsDialog {
         Timer revert = new Timer(2000, e -> copyButton.setText("Copy"));
         revert.setRepeats(false);
         copyButton.addActionListener(e -> {
-            copy(report);
-            copyButton.setText(copied);
+            copyButton.setText(copy(report) ? copied : "Try again");
             revert.restart();
         });
 

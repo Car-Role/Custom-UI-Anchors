@@ -483,7 +483,7 @@ public class AnchorFeaturesTest {
         assertTrue(p.checkLayoutImport("{\"format\":\"other\",\"version\":1}") != null);
         assertTrue(p.checkLayoutImport("{\"format\":\"custom-ui-anchors\",\"version\":3}") != null);
         // Both the old (1) and the current (2) export versions import.
-        assertNull(p.checkLayoutImport("{\"format\":\"custom-ui-anchors\",\"version\":1}"));
-        assertNull(p.checkLayoutImport("{\"format\":\"custom-ui-anchors\",\"version\":2}"));
+        assertNull(p.checkLayoutImport("{\"format\":\"custom-ui-anchors\",\"version\":1,\"regionJson\":[]}"));
+        assertNull(p.checkLayoutImport("{\"format\":\"custom-ui-anchors\",\"version\":2,\"layout\":{\"regions\":[]}}"));
     }
 }

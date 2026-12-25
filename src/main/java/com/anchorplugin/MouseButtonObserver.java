@@ -4,8 +4,10 @@
  */
 package com.anchorplugin;
 
+import java.awt.Point;
 import java.awt.event.MouseEvent;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.swing.SwingUtilities;
 import lombok.Getter;
 import net.runelite.client.input.MouseAdapter;
@@ -48,18 +50,58 @@ public class MouseButtonObserver extends MouseAdapter {
     @Getter
     volatile Overlay lastGrabbedOverlay = null;
 
+    // Where the grabbed overlay's preferredLocation was when it was pressed (null = RuneLite
+    // placed it in a snap corner), so a plain click can be told apart from a drag.
+    @Getter
+    volatile Point locationAtPress = null;
+
+    // Whether the drag hotkey was held at the most recent left press. RuneLite only starts
+    // moving UI from such a press, so any other press can never be a UI drag.
+    @Getter
+    volatile boolean pressHadHotkey = false;
+
+    // Time of the most recent press (left or right) with the drag hotkey held, or of the
+    // release that ended it. RuneLite puts UI into a snap corner on such a release, and
+    // resets UI on such a right press; both clear the overlay's preferredLocation.
+    @Getter
+    volatile long lastHotkeyClickMs = 0L;
+
     // Resolves at press time which overlay (if any) the press grabs; set by the plugin.
     Function<MouseEvent, Overlay> grabTest = e -> null;
+
+    // Whether the drag hotkey is held for this event; set by the plugin.
+    Predicate<MouseEvent> hotkeyTest = e -> false;
 
     @Override
     public MouseEvent mousePressed(MouseEvent e) {
         if (SwingUtilities.isLeftMouseButton(e)) {
             leftButtonDown = true;
-            grabbedOverlay = grabTest.apply(e);
-            overlayGrabbed = grabbedOverlay != null;
-            lastGrabbedOverlay = grabbedOverlay;
+            pressHadHotkey = hotkeyTest.test(e);
+            Overlay grabbed = grabTest.apply(e);
+            Point loc = grabbed != null ? grabbed.getPreferredLocation() : null;
+            locationAtPress = loc != null ? new Point(loc) : null;
+            grabbedOverlay = grabbed;
+            overlayGrabbed = grabbed != null;
+            lastGrabbedOverlay = grabbed;
+            if (pressHadHotkey) {
+                lastHotkeyClickMs = System.currentTimeMillis();
+            }
+        } else if (SwingUtilities.isRightMouseButton(e) && hotkeyTest.test(e)) {
+            lastHotkeyClickMs = System.currentTimeMillis();
         }
         return e;
+    }
+
+    /** Forget everything about the last press (the plugin is turned on or off). */
+    void reset() {
+        leftButtonDown = false;
+        overlayGrabbed = false;
+        grabbedOverlay = null;
+        lastGrabbedOverlay = null;
+        locationAtPress = null;
+        pressHadHotkey = false;
+        lastHotkeyClickMs = 0L;
+        lastLeftReleaseMs = 0L;
     }
 
     @Override
@@ -69,6 +111,9 @@ public class MouseButtonObserver extends MouseAdapter {
             overlayGrabbed = false;
             grabbedOverlay = null;
             lastLeftReleaseMs = System.currentTimeMillis();
+            if (pressHadHotkey) {
+                lastHotkeyClickMs = lastLeftReleaseMs;
+            }
         }
         return e;
     }

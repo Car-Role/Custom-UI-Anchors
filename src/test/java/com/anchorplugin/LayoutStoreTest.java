@@ -102,7 +102,7 @@ public class LayoutStoreTest {
         assertTrue(s.noticePending);
 
         // First login is on the 3440x1440 monitor: its profile becomes the layout.
-        assertTrue(s.pickLegacy("3440x1440"));
+        assertTrue(s.pickLegacy("3440x1440", false));
         assertFalse(s.legacyPickPending);
         assertEquals(8, s.main.getRegions().size());
         assertEquals("BottomMid", s.main.getRegions().get(2).getName());
@@ -125,23 +125,23 @@ public class LayoutStoreTest {
     public void monitorPickKeepsTheLayoutWhenItAlreadyMatchesOrIsUnknown() {
         LayoutStore s = issue28Store("3440x1440");
         assertEquals(8, s.main.getRegions().size());
-        assertFalse(s.pickLegacy("3440x1440"));
+        assertFalse(s.pickLegacy("3440x1440", false));
         assertEquals(8, s.main.getRegions().size());
 
         LayoutStore t = issue28Store("3440x1440");
-        assertFalse(t.pickLegacy("2560x1440")); // a monitor with no old profile
+        assertFalse(t.pickLegacy("2560x1440", false)); // a monitor with no old profile
         assertFalse(t.legacyPickPending);
         assertEquals(8, t.main.getRegions().size());
 
         LayoutStore u = issue28Store("3440x1440");
-        assertFalse(u.pickLegacy(null)); // no screen info: give up, keep the layout
+        assertFalse(u.pickLegacy(null, false)); // no screen info: give up, keep the layout
         assertFalse(u.legacyPickPending);
     }
 
     @Test
     public void restoreReplacesTheLayoutAndCanBeUndone() {
         LayoutStore s = issue28Store("3440x1440");
-        s.pickLegacy("3440x1440");
+        s.pickLegacy("3440x1440", false);
 
         assertTrue(s.restore("old-1920x1080"));
         assertEquals(3, s.main.getRegions().size());
@@ -222,7 +222,7 @@ public class LayoutStoreTest {
     @Test
     public void exportRoundTripAndOldExportsStillImport() {
         LayoutStore s = issue28Store("3440x1440");
-        s.pickLegacy("3440x1440");
+        s.pickLegacy("3440x1440", false);
         s.ensureFixed().getRegions().add(region(1, "fixedBox", 10, 10, AnchorConstraint.TOP_LEFT, 765, 503));
 
         String exported = gson.toJson(s.toExport(gson));
@@ -241,10 +241,17 @@ public class LayoutStoreTest {
         assertEquals(Integer.valueOf(1), old.main.getAssignments().get("o"));
         assertFalse(old.noticePending);
 
-        // A broken export still yields a usable (empty) layout rather than a crash.
-        LayoutStore broken = LayoutStore.fromExport(gson,
-                gson.fromJson("{\"layout\":{\"regions\":null}}", JsonElement.class).getAsJsonObject());
-        assertTrue(broken.main.getRegions().isEmpty());
+        // A damaged export is refused as a whole: an import replaces everything.
+        for (String bad : new String[] {
+                "{}", "{\"layout\":{\"regions\":null}}", "{\"layout\":{\"regions\":\"a\"}}", "{\"layout\":[]}",
+                "{\"layout\":{\"regions\":[{\"id\":1,\"x\":\"abc\"}]}}", "{\"regionJson\":\"oops\"}" }) {
+            try {
+                LayoutStore.fromExport(gson, gson.fromJson(bad, JsonElement.class).getAsJsonObject());
+                org.junit.Assert.fail("accepted " + bad);
+            } catch (RuntimeException expected) {
+                // refused
+            }
+        }
     }
 
     @Test

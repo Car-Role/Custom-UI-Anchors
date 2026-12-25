@@ -19,13 +19,16 @@ public class AnchorRegion {
     // snap loop). Marking them volatile prevents torn reads of a half-updated
     // rectangle for a single tick. Int writes are already atomic per JLS; volatile
     // adds the visibility guarantee across threads without needing a lock.
+    /** The smallest width and height of a box, in pixels. */
+    static final int MIN_SIZE = 10;
+
     private volatile int x;
     private volatile int y;
     private volatile int width;
     private volatile int height;
-    private AnchorConstraint constraint;
-    private AnchorAlignment alignment = AnchorAlignment.CENTER; // Default to Center
-    private AnchorStacking stacking = AnchorStacking.VERTICAL; // Default to Vertical
+    private volatile AnchorConstraint constraint;
+    private volatile AnchorAlignment alignment = AnchorAlignment.CENTER; // Default to Center
+    private volatile AnchorStacking stacking = AnchorStacking.VERTICAL; // Default to Vertical
 
     // When true, the anchor cannot be moved or resized on the canvas and is fully
     // click-through for anchor picking (clicks fall through to anchors layered
@@ -65,13 +68,13 @@ public class AnchorRegion {
     // (GitHub issue #24). Only meaningful for the FILL_* stacking modes; stale
     // "fillOrigin" keys from the abandoned corner-based design are ignored, and any
     // null direction is treated as FORWARD everywhere.
-    private AnchorFillDirection fillDirection = AnchorFillDirection.FORWARD;
+    private volatile AnchorFillDirection fillDirection = AnchorFillDirection.FORWARD;
 
     // Which way new rows/columns are added once the first is full when stacking wraps
     // (FILL_* modes only): FORWARD = rows top->bottom / columns left->right, REVERSE =
     // rows bottom->top / columns right->left. Legacy JSON gets FORWARD via the
     // initializer; any null is treated as FORWARD everywhere.
-    private AnchorFillDirection wrapDirection = AnchorFillDirection.FORWARD;
+    private volatile AnchorFillDirection wrapDirection = AnchorFillDirection.FORWARD;
 
     // When true, the box's vertical position tracks the top of the chatbox instead of the
     // window constraint, so it rides up/down as the chat opens and closes (GitHub issue #17).
@@ -85,7 +88,7 @@ public class AnchorRegion {
     // Gap between items stacked in this box, in pixels (GitHub issue #30). Null = use the
     // global "Stack spacing" setting; Gson leaves it null for legacy data and omits it
     // when writing, so existing layouts are unchanged.
-    private Integer spacing = null;
+    private volatile Integer spacing = null;
 
     // False (the default, and what Gson yields for older data) = automatic: the plugin
     // picks the constraint. When the user drops or moves the box, it is pinned to the

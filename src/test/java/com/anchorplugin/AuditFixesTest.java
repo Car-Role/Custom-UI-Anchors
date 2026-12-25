@@ -1,0 +1,458 @@
+/*
+ * Copyright (c) 2024, Car_role
+ * All rights reserved.
+ */
+package com.anchorplugin;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import java.awt.Dimension;
+import java.awt.Graphics2D;
+import java.awt.Point;
+import java.awt.Rectangle;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import net.runelite.client.ui.overlay.Overlay;
+import org.junit.Test;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Problems found in a full review of the plugin: saved data that was lost or written to the
+ * wrong profile, boxes that moved by themselves, and UI that did not stay where it was put.
+ */
+public class AuditFixesTest {
+    private static final Gson GSON = new Gson();
+
+    private static final class MemConfig implements AnchorCustomizerConfig {
+        String layouts = "";
+        String regions = "[]";
+        int writes = 0;
+
+        @Override public String layoutsJson() { return layouts; }
+        @Override public void setLayoutsJson(String json) { layouts = json; writes++; }
+        @Override public String regionJson() { return regions; }
+        @Override public void setSelectedRegionId(int id) { }
+    }
+
+    /** UI whose drawn place follows preferredLocation, or a fixed corner when it has none. */
+    private static final class FakeUi extends Overlay {
+        final String name;
+        Dimension size = new Dimension(40, 20);
+
+        FakeUi(String name) {
+            this.name = name;
+            setMovable(true);
+        }
+
+        @Override public String getName() { return name; }
+        @Override public Dimension render(Graphics2D g) { return null; }
+
+        @Override
+        public Rectangle getBounds() {
+            if (size == null) {
+                return new Rectangle();
+            }
+            Point p = getPreferredLocation();
+            return p == null ? new Rectangle(0, 0, size.width, size.height) : new Rectangle(p, size);
+        }
+    }
+
+    private static final class Rig {
+        final AnchorCustomizerPlugin p = new AnchorCustomizerPlugin();
+        final MemConfig cfg = new MemConfig();
+        final List<Overlay> ui = new ArrayList<>();
+        final List<Overlay> saved = new ArrayList<>();
+        Dimension canvas = new Dimension(1920, 1080);
+        Integer chatTop = null;
+        long profile = 1L;
+        boolean hotkey = false;
+
+        Rig() {
+            p.gson = GSON;
+            p.config = cfg;
+            p.overlayScanHandler = pred -> ui.forEach(pred::test);
+            p.resetOverlayHandler = o -> {
+                o.setPreferredSize(null);
+                o.setPreferredLocation(null);
+                o.setPreferredPosition(null);
+            };
+            p.saveOverlayHandler = saved::add;
+            p.chatTopSupplier = () -> chatTop;
+            p.canvasDimSupplier = () -> canvas;
+            p.resizedSupplier = () -> true;
+            p.legacyDisplayKeySupplier = () -> null;
+            p.noticeHandler = s -> { };
+            p.configProfileIdSupplier = () -> profile;
+            p.hotkeySupplier = () -> hotkey;
+        }
+
+        AnchorRegion box(int id, int x, int y, int w, int h, AnchorConstraint pin) {
+            AnchorRegion r = LayoutStoreTest.region(id, "box" + id, x, y, pin, canvas.width, canvas.height);
+            r.setWidth(w);
+            r.setHeight(h);
+            p.anchorRegions.add(r);
+            return r;
+        }
+
+        void start() {
+            p.loadLayouts();
+            p.activateLayout(p.store.main, canvas);
+        }
+
+        void resizeTo(int w, int h) {
+            canvas = new Dimension(w, h);
+            for (AnchorRegion r : p.anchorRegions) {
+                p.recomputePosition(r, canvas);
+            }
+        }
+
+        /** The tick that finds the UI, and the one that places it. */
+        void settle() {
+            p.snapAndStackOverlays(false);
+            p.snapAndStackOverlays(false);
+        }
+
+        FakeUi anchoredUi(String name, int boxId) {
+            FakeUi u = new FakeUi(name);
+            ui.add(u);
+            p.overlayAssignments.put(name, boxId);
+            return u;
+        }
+    }
+
+    @Test
+    public void aSettingChangedAfterAResizeDoesNotMoveTheBox() {
+        Rig rig = new Rig();
+        rig.start();
+        AnchorRegion r = rig.box(1, 1800, 100, 100, 50, AnchorConstraint.TOP_RIGHT);
+        rig.resizeTo(1678, 1080);
+        assertEquals(1558, r.getX());
+
+        rig.p.applyRegionUpdate(r, b -> b.setAlignment(AnchorAlignment.TOP_LEFT));
+
+        assertEquals(1558, r.getX());
+        rig.resizeTo(1920, 1080);
+        assertEquals(1800, r.getX());
+    }
+
+    @Test
+    public void aBoxCannotGetSmallerThanTheMinimum() {
+        Rig rig = new Rig();
+        rig.start();
+        AnchorRegion r = rig.box(1, 100, 100, 100, 50, AnchorConstraint.TOP_LEFT);
+        rig.p.applyRegionUpdate(r, b -> b.setWidth(-50));
+        assertEquals(AnchorRegion.MIN_SIZE, r.getWidth());
+    }
+
+    @Test
+    public void anEditToABoxThatIsNoLongerShownIsIgnored() {
+        Rig rig = new Rig();
+        rig.start();
+        AnchorRegion old = rig.box(1, 100, 100, 100, 50, AnchorConstraint.TOP_LEFT);
+        rig.p.anchorRegions.clear();
+        rig.p.applyRegionUpdate(old, b -> b.setName("changed"));
+        assertFalse("changed".equals(old.getName()));
+    }
+
+    @Test
+    public void aResizeWritesNothing() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 1800, 100, 100, 50, AnchorConstraint.TOP_RIGHT);
+        rig.p.saveRegions();
+        rig.p.flushPendingSaves(true);
+        int writes = rig.cfg.writes;
+
+        rig.resizeTo(1000, 700);
+        rig.p.saveRegions();
+        rig.p.flushPendingSaves(true);
+
+        assertEquals("a second client that was only resized must not overwrite the first", writes, rig.cfg.writes);
+        assertEquals(1800, rig.p.store.main.getRegions().get(0).getX());
+    }
+
+    @Test
+    public void startingWithoutChangesWritesNothing() {
+        Rig first = new Rig();
+        first.start();
+        first.box(1, 1800, 100, 100, 50, AnchorConstraint.TOP_RIGHT);
+        first.p.saveRegions();
+        first.p.flushPendingSaves(true);
+
+        Rig second = new Rig();
+        second.cfg.layouts = first.cfg.layouts;
+        second.canvas = new Dimension(1200, 800);
+        second.start();
+        assertEquals(1080, second.p.anchorRegions.get(0).getX());
+        assertEquals(0, second.cfg.writes);
+    }
+
+    @Test
+    public void switchingTheRuneLiteProfileKeepsEveryProfilesLayout() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 10, 10, 100, 50, AnchorConstraint.TOP_LEFT).setName("profile A");
+        rig.p.saveRegions();
+        rig.p.flushPendingSaves(true);
+        String a = rig.cfg.layouts;
+
+        // RuneLite swaps the config first. A save before the plugin is told goes nowhere.
+        rig.profile = 2L;
+        rig.cfg.layouts = "";
+        rig.p.saveRegions();
+        rig.p.flushPendingSaves(true);
+        assertEquals("", rig.cfg.layouts);
+
+        rig.p.reloadAfterProfileChange();
+        assertTrue(rig.p.anchorRegions.isEmpty());
+        rig.box(5, 20, 20, 100, 50, AnchorConstraint.TOP_LEFT).setName("profile B");
+        rig.p.saveRegions();
+        rig.p.flushPendingSaves(true);
+        assertTrue(rig.cfg.layouts.contains("profile B"));
+
+        // And back, without a login in between.
+        rig.profile = 1L;
+        rig.cfg.layouts = a;
+        rig.p.reloadAfterProfileChange();
+        assertEquals("profile A", rig.p.anchorRegions.get(0).getName());
+        rig.p.activateLayout(rig.p.store.main, rig.canvas);
+        assertTrue(rig.cfg.layouts.contains("profile A"));
+        assertFalse(rig.cfg.layouts.contains("profile B"));
+    }
+
+    @Test
+    public void nothingIsSavedAfterThePluginIsTurnedOff() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 10, 10, 100, 50, AnchorConstraint.TOP_LEFT);
+        rig.p.saveRegions();
+        rig.p.flushPendingSaves(true);
+        String before = rig.cfg.layouts;
+
+        rig.p.clearLiveState();
+        rig.p.saveRegions();
+        rig.p.flushPendingSaves(true);
+        assertEquals(before, rig.cfg.layouts);
+    }
+
+    @Test
+    public void anImportCanBeUndoneAndADamagedOneChangesNothing() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 10, 10, 100, 50, AnchorConstraint.TOP_LEFT).setName("mine");
+        rig.p.store.ensureFixed().getRegions().add(LayoutStoreTest.region(1, "my fixed", 5, 5, AnchorConstraint.TOP_LEFT, 765, 503));
+
+        assertNotNull(rig.p.checkLayoutImport("{\"format\":\"custom-ui-anchors\",\"version\":2}"));
+        String broken = "{\"format\":\"custom-ui-anchors\",\"version\":2,\"layout\":{\"regions\":[{\"x\":\"abc\"}]}}";
+        assertNotNull(rig.p.checkLayoutImport(broken));
+        rig.p.applyLayoutImportOnClientThread(GSON.fromJson(broken, JsonElement.class).getAsJsonObject());
+        assertEquals("mine", rig.p.anchorRegions.get(0).getName());
+
+        String empty = "{\"format\":\"custom-ui-anchors\",\"version\":2,\"layout\":{\"regions\":[]}}";
+        assertNull(rig.p.checkLayoutImport(empty));
+        rig.p.applyLayoutImportOnClientThread(GSON.fromJson(empty, JsonElement.class).getAsJsonObject());
+        assertTrue(rig.p.anchorRegions.isEmpty());
+        assertEquals("an import without a fixed layout keeps ours", "my fixed", rig.p.store.fixed.getRegions().get(0).getName());
+
+        rig.p.restoreOldLayoutOnClientThread(LayoutStore.BEFORE_IMPORT_ID);
+        assertEquals("mine", rig.p.anchorRegions.get(0).getName());
+    }
+
+    @Test
+    public void unreadableSavedDataIsKept() {
+        Rig rig = new Rig();
+        List<String> kept = new ArrayList<>();
+        rig.p.unreadableHandler = kept::add;
+        rig.cfg.layouts = "{\"main\":{\"regions\":[{\"x\":\"abc\"}]}}";
+        rig.p.loadLayouts();
+        assertEquals(Collections.singletonList("{\"main\":{\"regions\":[{\"x\":\"abc\"}]}}"), kept);
+    }
+
+    @Test
+    public void resettingTheSettingsKeepsTheLayoutInTheRestoreMenu() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 10, 10, 100, 50, AnchorConstraint.TOP_LEFT).setName("mine");
+        rig.cfg.layouts = "";
+        rig.p.reloadLayoutsFromConfig();
+        assertTrue(rig.p.anchorRegions.isEmpty());
+        assertEquals("mine", rig.p.store.old(LayoutStore.BEFORE_RESET_ID).getRegions().get(0).getName());
+    }
+
+    // GitHub issue #33
+    @Test
+    public void uiResetWithTheHotkeyLeavesItsBox() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("timer", 1);
+        rig.settle();
+        assertTrue(new Rectangle(500, 500, 200, 100).contains(u.getBounds()));
+
+        rig.p.buttonObserver.lastHotkeyClickMs = System.currentTimeMillis();
+        u.setPreferredLocation(null); // OverlayManager.resetOverlay
+        rig.p.snapAndStackOverlays(false);
+
+        assertFalse(rig.p.overlayAssignments.containsKey("timer"));
+        assertNull(u.getPreferredLocation());
+    }
+
+    @Test
+    public void uiClearedByAnythingElseGoesBackIntoItsBox() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("timer", 1);
+        rig.settle();
+        u.setPreferredLocation(null);
+        rig.p.snapAndStackOverlays(false);
+        rig.p.snapAndStackOverlays(false);
+
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("timer"));
+        assertTrue(new Rectangle(500, 500, 200, 100).contains(u.getBounds()));
+    }
+
+    @Test
+    public void aPluginThatMovesItsOwnUiIsPutBackInTheBox() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("chat widget", 1);
+        rig.settle();
+        Point inBox = u.getPreferredLocation();
+        for (int i = 0; i < 5; i++) {
+            u.setPreferredLocation(new Point(3, 3));
+            rig.p.snapAndStackOverlays(false);
+            assertEquals(inBox, u.getPreferredLocation());
+        }
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("chat widget"));
+    }
+
+    @Test
+    public void anOrdinaryClickNeverTakesUiOutOfItsBox() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("timer", 1);
+        rig.settle();
+        rig.p.buttonObserver.leftButtonDown = true; // a click in the game, no hotkey
+        u.setPreferredLocation(new Point(3, 3));
+        rig.p.snapAndStackOverlays(false);
+        assertFalse(rig.p.lastUserMoveTime.containsKey("timer"));
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("timer"));
+    }
+
+    // GitHub issue #33
+    @Test
+    public void uiDroppedOnARuneLiteCornerInsideABoxGoesIntoTheBox() throws Exception {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 0, 0, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = new FakeUi("timer");
+        u.setPreferredLocation(new Point(600, 600));
+        rig.ui.add(u);
+        rig.settle();
+        dragTo(rig, u, new Point(30, 40));
+        // RuneLite snaps it to the corner on release, which clears its location.
+        u.setPreferredLocation(null);
+        release(rig);
+        rig.p.snapAndStackOverlays(false);
+        Thread.sleep(300); // the drop is decided when the UI has been still for a moment
+        rig.p.snapAndStackOverlays(false);
+        rig.p.snapAndStackOverlays(false);
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("timer"));
+        assertEquals(new Point(80, 40), u.getPreferredLocation());
+    }
+
+    @Test
+    public void uiDroppedOnARuneLiteCornerOutsideEveryBoxLeavesItsBox() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("timer", 1);
+        rig.settle();
+        dragTo(rig, u, new Point(3, 3));
+        u.setPreferredLocation(null);
+        release(rig);
+        rig.p.snapAndStackOverlays(false);
+        assertFalse(rig.p.overlayAssignments.containsKey("timer"));
+        assertNull(u.getPreferredLocation());
+    }
+
+    private static void dragTo(Rig rig, FakeUi u, Point to) {
+        MouseButtonObserver b = rig.p.buttonObserver;
+        rig.hotkey = true;
+        b.leftButtonDown = true;
+        b.pressHadHotkey = true;
+        b.overlayGrabbed = true;
+        b.grabbedOverlay = u;
+        b.lastGrabbedOverlay = u;
+        b.locationAtPress = new Point(u.getPreferredLocation());
+        u.setPreferredLocation(to);
+        rig.p.snapAndStackOverlays(false);
+    }
+
+    private static void release(Rig rig) {
+        MouseButtonObserver b = rig.p.buttonObserver;
+        b.leftButtonDown = false;
+        b.overlayGrabbed = false;
+        b.grabbedOverlay = null;
+        b.lastLeftReleaseMs = System.currentTimeMillis();
+        b.lastHotkeyClickMs = b.lastLeftReleaseMs;
+    }
+
+    @Test
+    public void hiddenItemsKeepTheirPlaceInTheOrder() {
+        AnchorCustomizerPlugin p = new AnchorCustomizerPlugin();
+        String[] ids = { "a", "b", "c", "d", "e" };
+        for (int i = 0; i < ids.length; i++) {
+            p.overlayAssignments.put(ids[i], 1);
+            p.overlayOrder.put(ids[i], i);
+        }
+        p.overlayAssignments.put("f", 1);
+        // Only e is drawn; the user drops f after it.
+        p.saveOrder(1, Arrays.asList("e", "f"), new HashSet<>(Collections.singletonList("f")));
+        assertOrder(p, "a", "b", "c", "d", "e", "f");
+        // Only f is drawn, and it is dropped again: it goes after everything else.
+        p.saveOrder(1, Collections.singletonList("f"), new HashSet<>(Collections.singletonList("f")));
+        assertOrder(p, "a", "b", "c", "d", "e", "f");
+        // c is dropped before a, while b and d are hidden.
+        p.saveOrder(1, Arrays.asList("c", "a", "e", "f"), new HashSet<>(Collections.singletonList("c")));
+        assertOrder(p, "c", "a", "b", "d", "e", "f");
+    }
+
+    private static void assertOrder(AnchorCustomizerPlugin p, String... ids) {
+        for (int i = 0; i < ids.length; i++) {
+            assertEquals(ids[i], Integer.valueOf(i), p.overlayOrder.get(ids[i]));
+        }
+    }
+
+    @Test
+    public void aBoxThatHoldsTheChatboxDoesNotFollowIt() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.chatTop = 900;
+        AnchorRegion r = rig.box(1, 10, 300, 500, 140, AnchorConstraint.TOP_LEFT);
+        r.setPinToChat(true);
+        r.setOriginChatTop(900);
+        rig.p.overlayAssignments.put("RESIZABLE_VIEWPORT_CHATBOX_PARENT", 1);
+        rig.chatTop = 1042;
+        rig.p.recomputePosition(r, rig.canvas);
+        assertEquals(300, r.getY());
+    }
+
+    @Test
+    public void aThinBoxCanBeMoved() {
+        Rectangle thin = new Rectangle(100, 100, 200, 14);
+        assertEquals(0, AnchorInputListener.getResizeDirection(thin, new Point(200, 107)));
+        assertTrue(AnchorInputListener.getResizeDirection(thin, new Point(200, 100)) != 0);
+        assertTrue(AnchorInputListener.getResizeDirection(thin, new Point(200, 114)) != 0);
+    }
+}

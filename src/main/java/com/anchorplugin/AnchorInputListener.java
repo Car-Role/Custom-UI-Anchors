@@ -25,11 +25,12 @@ public class AnchorInputListener implements MouseListener {
     private final ClientUI clientUI;
     private final AnchorCustomizerPlugin plugin;
 
+    // Written on the AWT thread, read by the client thread every tick.
     @Getter
-    private boolean isDragging = false;
+    private volatile boolean isDragging = false;
 
     @Getter
-    private AnchorRegion draggedAnchor = null;
+    private volatile AnchorRegion draggedAnchor = null;
 
     private Point dragStartPoint = null;
     private Rectangle originalBounds = null;
@@ -41,7 +42,10 @@ public class AnchorInputListener implements MouseListener {
     // OverlayRenderer's drag does, so the plugin's existing external-move detection backs the
     // snap off and runs capture/release on drop automatically.
     @Getter
-    private Overlay draggedOverlay = null;
+    private volatile Overlay draggedOverlay = null;
+    // False until the mouse moves after the press: a plain click must not change the UI.
+    private boolean overlayDragStarted = false;
+    private Point overlayGrabLocation = null;
     private int overlayGrabDx = 0;
     private int overlayGrabDy = 0;
 
@@ -84,7 +88,14 @@ public class AnchorInputListener implements MouseListener {
             }
         }
 
-        if (!hotkeyActive || SwingUtilities.isRightMouseButton(e)) {
+        // The boxes are only drawn in the game: never move one the user cannot see.
+        if (!plugin.isInGame()) {
+            return e;
+        }
+
+        // Left button only: the right button resets UI in RuneLite, and the middle button
+        // turns the camera.
+        if (!hotkeyActive || !SwingUtilities.isLeftMouseButton(e)) {
             return e;
         }
 
@@ -104,9 +115,6 @@ public class AnchorInputListener implements MouseListener {
         }
 
         AnchorRegion region = pickAnchorByClickCount(mousePos, e.getClickCount());
-        if (region == null) {
-            return e;
-        }
 
         // Pointer-on-UI rule: if a movable RuneLite overlay sits under the cursor, drag THAT
         // overlay, never the anchor. We only get here when OverlayRenderer did not already
@@ -117,8 +125,13 @@ public class AnchorInputListener implements MouseListener {
         Overlay overlay = plugin.getMovableOverlayAt(mousePos);
         if (overlay != null) {
             beginOverlayDrag(overlay, mousePos);
-            plugin.selectAnchor(region);
+            if (region != null) {
+                plugin.selectAnchor(region);
+            }
             e.consume();
+            return e;
+        }
+        if (region == null) {
             return e;
         }
 
@@ -141,13 +154,15 @@ public class AnchorInputListener implements MouseListener {
     }
 
     /**
-     * Start dragging a movable overlay ourselves. We record the grab offset from the overlay's
-     * current rendered top-left so the overlay tracks the cursor 1:1, and detach it from any
-     * snap corner so the renderer honours its preferredLocation while we move it. The plugin's
-     * external-move detection then backs the snap off and commits capture/release on drop.
+     * Get ready to drag a movable overlay ourselves. We record the grab offset from the
+     * overlay's current rendered top-left so the overlay tracks the cursor 1:1. The overlay
+     * itself is only changed by the first mouse move (see mouseDragged), so a click on UI
+     * that sits in a RuneLite corner leaves it there.
      */
     private void beginOverlayDrag(Overlay overlay, Point mousePos) {
-        draggedOverlay = overlay;
+        if (AnchorCustomizerPlugin.isSnapCorner(overlay)) {
+            return; // RuneLite's own corner: moving it with absolute positions would break it
+        }
         Rectangle b = overlay.getBounds();
         Point loc = (b != null && !b.isEmpty()) ? new Point(b.x, b.y) : overlay.getPreferredLocation();
         if (loc == null) {
@@ -155,11 +170,25 @@ public class AnchorInputListener implements MouseListener {
         }
         overlayGrabDx = mousePos.x - loc.x;
         overlayGrabDy = mousePos.y - loc.y;
-        // mouseDragged writes ABSOLUTE locations, so the overlay must be on a LEFT/TOP origin
-        // first. An unanchored overlay keeps whatever RIGHT/CENTER/BOTTOM origin RuneLite gave
-        // it on its last drop; writing absolute coords into that origin threw it off-screen
-        // (clamped into the bottom-right corner, where another anchor then captured it).
-        plugin.prepareForManualDrag(overlay, loc);
+        overlayGrabLocation = loc;
+        overlayDragStarted = false;
+        draggedOverlay = overlay;
+    }
+
+    /**
+     * End our overlay drag. When the overlay really moved, its new place is saved: RuneLite
+     * only saves the drags it handles itself, so UI dropped outside every box went back to
+     * its old place after a restart.
+     */
+    private void endOverlayDrag() {
+        Overlay overlay = draggedOverlay;
+        boolean moved = overlayDragStarted;
+        draggedOverlay = null;
+        overlayDragStarted = false;
+        if (overlay != null && moved) {
+            plugin.saveDroppedOverlay(overlay);
+        }
+        plugin.requestSnap();
     }
 
     @Override
@@ -170,6 +199,14 @@ public class AnchorInputListener implements MouseListener {
         // drag, just initiated by us so it works regardless of OverlayRenderer's hover state.
         if (draggedOverlay != null) {
             Point p = e.getPoint();
+            if (!overlayDragStarted) {
+                // We write ABSOLUTE locations below, so the overlay must be on a LEFT/TOP
+                // origin first. An unanchored overlay keeps whatever RIGHT/CENTER/BOTTOM
+                // origin RuneLite gave it on its last drop; writing absolute coords into that
+                // origin threw it off-screen.
+                overlayDragStarted = true;
+                plugin.prepareForManualDrag(draggedOverlay, overlayGrabLocation);
+            }
             // The overlay was normalized to a LEFT/TOP origin on capture, so preferredLocation is
             // absolute; write the cursor-relative target directly. On drop the snap pass re-normalizes
             // (if RuneLite changed the origin during this drag) and reasserts the anchored position.
@@ -210,14 +247,17 @@ public class AnchorInputListener implements MouseListener {
     @Override
     public MouseEvent mouseReleased(MouseEvent e) {
         final boolean hotkeyActive = plugin.isDragHotkeyActive(e);
+        // Another button let go during a drag does not end the drag.
+        if (!SwingUtilities.isLeftMouseButton(e)) {
+            return e;
+        }
 
         // Finish an overlay drag. The overlay's final preferredLocation is already set; the
         // plugin's next snap pass treats it as "hot" and commits the capture (into whatever
         // region now contains it) or release (dropped in empty space). Just clear our state,
         // nudge a snap, and consume so the release can't reach the game.
         if (draggedOverlay != null) {
-            draggedOverlay = null;
-            plugin.requestSnap();
+            endOverlayDrag();
             e.consume();
             if (!hotkeyActive) {
                 resetCursorToDefault();
@@ -234,6 +274,9 @@ public class AnchorInputListener implements MouseListener {
             // rebaseline below makes the next tick's recompute a no-op (origin matches
             // current x/y), then constraint-driven shifts kick in normally on resize.
             AnchorRegion confirmed = draggedAnchor;
+            // Read before the drag state is cleared: from then on a client tick may move the
+            // box back to its old place, before the commit below runs.
+            java.awt.Rectangle dropped = confirmed == null ? null : confirmed.getBounds();
             isDragging = false;
             draggedAnchor = null;
             isResizing = false;
@@ -241,7 +284,11 @@ public class AnchorInputListener implements MouseListener {
             // Pin (automatic unless the user set one), rebaseline and save — marshalled
             // onto the client thread (Fix R1) so it can't race against create/delete/load
             // of anchorRegions from other paths.
-            plugin.commitAnchorEditFromAnyThread(confirmed);
+            // A click without a move only selects the box. Saving its position here would keep
+            // a place it only has for now (held inside a small window).
+            if (dropped != null && !dropped.equals(originalBounds)) {
+                plugin.commitAnchorEditFromAnyThread(confirmed, dropped);
+            }
             e.consume();
         }
         // If the hotkey is no longer held (e.g. the user released Alt mid-drag and then
@@ -327,8 +374,7 @@ public class AnchorInputListener implements MouseListener {
         // Drop any in-progress overlay drag where it currently sits — the plugin's snap pass
         // captures/releases it. We intentionally don't revert overlay position on cancel.
         if (draggedOverlay != null) {
-            draggedOverlay = null;
-            plugin.requestSnap();
+            endOverlayDrag();
         }
         if (!isDragging || draggedAnchor == null) {
             return;
@@ -351,7 +397,8 @@ public class AnchorInputListener implements MouseListener {
     @Override
     public MouseEvent mouseClicked(MouseEvent e) {
         final boolean hotkeyActive = plugin.isDragHotkeyActive(e);
-        if (!plugin.isOverlaysVisible() && !hotkeyActive)
+        // Boxes that are not on screen can't be clicked.
+        if (!SwingUtilities.isLeftMouseButton(e) || !plugin.isOverlaysVisible())
             return e;
 
         // Click-through for overlapping anchors:
@@ -560,15 +607,19 @@ public class AnchorInputListener implements MouseListener {
                 bounds.height - 2 * RESIZE_HANDLE_SIZE).contains(p);
     }
 
-    private int getResizeDirection(Rectangle bounds, Point p) {
+    static int getResizeDirection(Rectangle bounds, Point p) {
         int dir = 0;
         int buffer = RESIZE_HANDLE_SIZE;
+        // Inside the box the handles take at most a quarter of it on each side. On a thin box
+        // they covered everything, so it could not be moved, only resized.
+        int inX = Math.min(buffer, bounds.width / 4);
+        int inY = Math.min(buffer, bounds.height / 4);
 
         // Check edges/corners logic
-        boolean nearTop = p.y >= bounds.y - buffer && p.y <= bounds.y + buffer;
-        boolean nearBottom = p.y >= bounds.y + bounds.height - buffer && p.y <= bounds.y + bounds.height + buffer;
-        boolean nearLeft = p.x >= bounds.x - buffer && p.x <= bounds.x + buffer;
-        boolean nearRight = p.x >= bounds.x + bounds.width - buffer && p.x <= bounds.x + bounds.width + buffer;
+        boolean nearTop = p.y >= bounds.y - buffer && p.y <= bounds.y + inY;
+        boolean nearBottom = p.y >= bounds.y + bounds.height - inY && p.y <= bounds.y + bounds.height + buffer;
+        boolean nearLeft = p.x >= bounds.x - buffer && p.x <= bounds.x + inX;
+        boolean nearRight = p.x >= bounds.x + bounds.width - inX && p.x <= bounds.x + bounds.width + buffer;
 
         if (nearTop)
             dir |= NORTH;
