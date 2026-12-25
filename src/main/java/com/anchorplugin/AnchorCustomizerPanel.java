@@ -218,7 +218,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
         listContainer.add(scrollPane, BorderLayout.CENTER);
 
         JButton addButton = new JButton("Add New Region Anchor");
-        addButton.setToolTipText("Create a new anchor box. Hold Alt in-game to see and drag anchors, or drag overlays into a box to assign them.");
+        addButton.setToolTipText("<html>Make a new anchor box. You see it in the game after you log in.<br>"
+                + "Hold the RuneLite drag hotkey (normally Alt) to drag the box, or to drag overlays into it.</html>");
         addButton.addActionListener(e -> {
             plugin.createNewAnchor();
             // Plugin will trigger updateList()
@@ -361,8 +362,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
         c.gridy++;
         JPanel posPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         posPanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
-        String posTooltip = "Where the box is now: its top-left corner, in pixels from the top-left of the game window. "
-                + "Positive X goes right, positive Y goes down.";
+        String posTooltip = "<html>Where the box is now: its top-left corner, in pixels from the top-left<br>"
+                + "of the game window. Positive X goes right, positive Y goes down.</html>";
         xSpinner = createSpinner(-50000, AnchorRegion::setX);
         xSpinner.setToolTipText(posTooltip);
         ySpinner = createSpinner(-50000, AnchorRegion::setY);
@@ -812,7 +813,7 @@ public class AnchorCustomizerPanel extends PluginPanel {
     }
 
     private void commitName() {
-        final String typed = nameField.getText().trim();
+        final String typed = LayoutStore.oneLine(nameField.getText());
         if (isUpdating || selectedRegion == null || shownFor != selectedRegion || typed.equals(shownName)) {
             return;
         }
@@ -824,6 +825,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         edit(r -> r.setName(typed));
     }
 
+    // Edits that the client thread has not applied yet. Swing thread only.
+    private int pendingEdits = 0;
+
     private void refreshPropertiesUI() {
         if (selectedRegion == null) {
             propertiesPanel.setVisible(false);
@@ -831,6 +835,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         }
 
         isUpdating = true; // Prevent loop
+        // With an edit still on its way, the box has an older number than the field. Putting that
+        // back made a held arrow button lose steps.
+        boolean keepNumbers = pendingEdits > 0 && shownFor == selectedRegion;
         // Leave a name alone that the user is typing right now.
         if (shownFor != selectedRegion || !nameField.isFocusOwner() || nameField.getText().equals(shownName)) {
             shownFor = selectedRegion;
@@ -839,10 +846,12 @@ public class AnchorCustomizerPanel extends PluginPanel {
                 nameField.setText(shownName);
             }
         }
-        xSpinner.setValue(selectedRegion.getX());
-        ySpinner.setValue(selectedRegion.getY());
-        widthSpinner.setValue(selectedRegion.getWidth());
-        heightSpinner.setValue(selectedRegion.getHeight());
+        if (!keepNumbers) {
+            xSpinner.setValue(selectedRegion.getX());
+            ySpinner.setValue(selectedRegion.getY());
+            widthSpinner.setValue(selectedRegion.getWidth());
+            heightSpinner.setValue(selectedRegion.getHeight());
+        }
         // During a drag on the canvas this is the pin the box gets if it is dropped now,
         // so the grid follows the pin line while the mouse button is still down.
         AnchorConstraint pin = plugin.pinToShow(selectedRegion);
@@ -900,9 +909,11 @@ public class AnchorCustomizerPanel extends PluginPanel {
         if (selectedRegion == null || isUpdating) {
             return;
         }
+        pendingEdits++;
         plugin.updateRegion(selectedRegion, change);
         // Show the result after the change ran on the client thread.
         plugin.runAfterEdits(() -> {
+            pendingEdits--;
             regionList.repaint();
             refreshPropertiesUI();
         });
@@ -958,7 +969,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
         }
         int choice = JOptionPane.showConfirmDialog(this,
                 "This replaces ALL anchors and overlay assignments in the current RuneLite profile.\n"
-                        + "Your current layout is kept in this menu, under Restore old layout. Continue?",
+                        + "Your current layout is kept in this menu, under Restore old layout.\n"
+                        + "If the import has no layout for fixed mode, yours stays. Continue?",
                 "Import layout", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
         if (choice != JOptionPane.OK_OPTION) {
             return;

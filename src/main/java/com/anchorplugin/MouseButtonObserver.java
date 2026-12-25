@@ -4,8 +4,10 @@
  */
 package com.anchorplugin;
 
+import java.awt.Dimension;
 import java.awt.Point;
 import java.awt.event.MouseEvent;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import javax.swing.SwingUtilities;
@@ -55,6 +57,9 @@ public class MouseButtonObserver extends MouseAdapter {
     @Getter
     volatile Point locationAtPress = null;
 
+    // Its preferredSize at the press (null = its own size), so a resize can be told apart too.
+    volatile Dimension sizeAtPress = null;
+
     // Whether the drag hotkey was held at the most recent left press. RuneLite only starts
     // moving UI from such a press, so any other press can never be a UI drag.
     @Getter
@@ -83,6 +88,8 @@ public class MouseButtonObserver extends MouseAdapter {
             Overlay grabbed = grabTest.apply(e);
             Point loc = grabbed != null ? grabbed.getPreferredLocation() : null;
             locationAtPress = loc != null ? new Point(loc) : null;
+            Dimension size = grabbed != null ? grabbed.getPreferredSize() : null;
+            sizeAtPress = size != null ? new Dimension(size) : null;
             grabbedOverlay = grabbed;
             overlayGrabbed = grabbed != null;
             lastGrabbedOverlay = grabbed;
@@ -98,6 +105,20 @@ public class MouseButtonObserver extends MouseAdapter {
         return e;
     }
 
+    /** Whether this overlay is the one last pressed, and that press changed its size. */
+    boolean resizedByLastPress(Overlay overlay) {
+        return overlay == lastGrabbedOverlay && !Objects.equals(sizeAtPress, overlay.getPreferredSize());
+    }
+
+    /**
+     * Whether the last thing the user did was a click on this overlay with the drag hotkey held
+     * (not a right click, which resets it).
+     */
+    boolean lastClickWasOn(Overlay overlay) {
+        return !leftButtonDown && pressHadHotkey && overlay == lastGrabbedOverlay
+                && lastHotkeyClickMs == lastLeftReleaseMs;
+    }
+
     /** Forget everything about the last press (the plugin is turned on or off). */
     void reset() {
         leftButtonDown = false;
@@ -105,6 +126,7 @@ public class MouseButtonObserver extends MouseAdapter {
         grabbedOverlay = null;
         lastGrabbedOverlay = null;
         locationAtPress = null;
+        sizeAtPress = null;
         pressHadHotkey = false;
         lastHotkeyClickMs = 0L;
         lastLeftReleaseMs = 0L;

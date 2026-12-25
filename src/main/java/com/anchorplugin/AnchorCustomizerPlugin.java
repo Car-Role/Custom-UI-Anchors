@@ -579,8 +579,9 @@ public class AnchorCustomizerPlugin extends Plugin {
         }
         if (pluginManager != null && !pluginManager.isPluginEnabled(this)) {
             // Off in the new profile. RuneLite stops the plugin in a moment; until then it must
-            // not put that profile's UI into boxes.
-            clearLiveState();
+            // not put that profile's UI into boxes. Nothing to do for that: we still hold the old
+            // profile's id, so otherProfileActive() blocks every write. The state is not cleared
+            // here, because RuneLite does not stop us when the user switches back at once.
             return;
         }
         if (inputListener != null) {
@@ -1269,7 +1270,8 @@ public class AnchorCustomizerPlugin extends Plugin {
         }
         if (reset) {
             // The user pressed Reset in RuneLite's settings for this plugin. Start empty, but
-            // keep the anchors in the Restore old layout menu.
+            // keep the anchors in the Restore old layout menu, and the UI where it is.
+            saveOverlayPlaces(null);
             foldLiveIntoActive();
             loaded = LayoutStore.emptyKeeping(store);
         }
@@ -1558,6 +1560,7 @@ public class AnchorCustomizerPlugin extends Plugin {
         if (inputListener != null) {
             inputListener.cancelDrag();
         }
+        saveOverlayPlaces(null); // for UI that is in no box of the other layout
         foldLiveIntoActive();
         AnchorLayout source = store.old(oldId);
         String name = layoutName(source);
@@ -2411,14 +2414,22 @@ public class AnchorCustomizerPlugin extends Plugin {
             boolean isDraggingThis = overlayHeld || draggingIds.contains(overlayId);
             if (!isDraggingThis) {
                 lastUserMoveTime.remove(overlayId);
+                if (overlay == heldAndMoved) {
+                    heldAndMoved = null; // decided here; a later reset is not this drop
+                }
             }
+            // Made bigger or smaller, not moved: from the left or top edge that also changes its
+            // position. It stays in its box wherever its middle is now.
+            boolean resized = assignedRegionId != null && buckets.containsKey(assignedRegionId)
+                    && buttonObserver.resizedByLastPress(overlay);
 
             boolean foundInRegion = false;
             for (AnchorRegion region : regionsSnapshot) {
-                if (region.isDisabled() || !anchorsSeenDuringDrag) continue;
+                if (region.isDisabled() || !anchorsSeenDuringDrag || resized) continue;
                 if (region.getBounds().contains(center)) {
                     if (assignedRegionId == null || !assignedRegionId.equals(region.getId())) {
                         overlayAssignments.put(overlayId, region.getId());
+                        lastLayout.remove(overlayId); // its place in the box it came from
                         markAssignmentsDirty();
                         events.add("Captured " + overlayId + " into anchor " + region.getId()
                                 + (assignedRegionId == null ? "" : " (was anchor " + assignedRegionId + ")"));
@@ -2434,7 +2445,7 @@ public class AnchorCustomizerPlugin extends Plugin {
             }
 
             if (!foundInRegion && !isDraggingThis && assignedRegionId != null && buckets.containsKey(assignedRegionId)
-                    && isInOwnBox(overlayId, regionById(regionsSnapshot, assignedRegionId), center)) {
+                    && (resized || isInOwnBox(overlayId, regionById(regionsSnapshot, assignedRegionId), center))) {
                 buckets.get(assignedRegionId).add(overlay);
                 alreadyBucketed.add(overlayId);
                 foundInRegion = true;
@@ -2964,7 +2975,12 @@ public class AnchorCustomizerPlugin extends Plugin {
             if (box != null && box.isDisabled()) {
                 continue; // a box that is off keeps its UI for when it is turned on again
             }
-            if (dropped || (userClick && trackedOverlays.containsKey(id))) {
+            if (!dropped && box != null && trackedOverlays.containsKey(id)
+                    && buttonObserver.getLocationAtPress() != null && buttonObserver.lastClickWasOn(overlay)) {
+                // Only clicked. RuneLite puts UI that lies over one of its corners into that corner
+                // on every release, also when it was not moved.
+                placeInBox(overlay, id, box);
+            } else if (dropped || (userClick && trackedOverlays.containsKey(id))) {
                 overlayAssignments.remove(id);
                 trackedOverlays.remove(id);
                 forgetMoves(id);
@@ -2978,6 +2994,8 @@ public class AnchorCustomizerPlugin extends Plugin {
 
     // Where the layout put each item last, with its size. Client-thread only.
     private final Map<String, Rectangle> lastLayout = new HashMap<>();
+    // How far from the middle of its old place UI still counts as not taken out, in pixels.
+    private static final int OWN_PLACE_REACH = 30;
 
     /**
      * Whether a drop at {@code center} is still in the box the UI was already in. Counts the
@@ -2988,9 +3006,16 @@ public class AnchorCustomizerPlugin extends Plugin {
     private boolean isInOwnBox(String overlayId, AnchorRegion box, Point center) {
         Rectangle area = box.getBounds();
         for (Map.Entry<String, Rectangle> e : lastLayout.entrySet()) {
-            if (Integer.valueOf(box.getId()).equals(overlayAssignments.get(e.getKey()))
-                    && (e.getKey().equals(overlayId) || isDrawn(e.getKey()))) {
-                area = area.union(e.getValue());
+            if (!Integer.valueOf(box.getId()).equals(overlayAssignments.get(e.getKey()))) {
+                continue;
+            }
+            Rectangle place = e.getValue();
+            if (e.getKey().equals(overlayId)) {
+                // Of its own old place only the middle: big UI must not be hard to take out.
+                area = area.union(place.intersection(new Rectangle((int) place.getCenterX() - OWN_PLACE_REACH,
+                        (int) place.getCenterY() - OWN_PLACE_REACH, 2 * OWN_PLACE_REACH, 2 * OWN_PLACE_REACH)));
+            } else if (isDrawn(e.getKey())) {
+                area = area.union(place);
             }
         }
         return area.contains(center);
@@ -3642,6 +3667,7 @@ public class AnchorCustomizerPlugin extends Plugin {
             return;
         }
         boolean fixedWasLive = activeLayout != null && activeLayout.isFixed();
+        saveOverlayPlaces(null); // for UI that is in no box of the imported layout
         foldLiveIntoActive();
         imported.keepReplacedBy(store);
         store = imported;

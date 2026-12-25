@@ -17,9 +17,11 @@ https://github.com/user-attachments/assets/7ba959b9-2887-45c4-9f86-2a4a2857afd0
 ## Usage
 
 1. Enable the plugin and open the Custom UI Anchors side panel
-2. Click **Add New Region Anchor** to create a box
-3. Hold **Alt** in-game to show the boxes, then drag a RuneLite overlay into one to assign it
+2. Log in and click **Add New Region Anchor** to create a box
+3. Hold **Alt** in-game to show the boxes, then drag a RuneLite overlay into one to assign it. The middle of the overlay must be inside the box. To take an overlay out, hold **Alt** and drag it away from the box
 4. Alt + drag a box to move it, or use the panel to change its pin (**Pin box to window**), its item alignment (**Align items in box**), stacking, position, and size
+
+**Alt** is the normal key. If you changed **Drag hotkey** in RuneLite's own settings, use that key. The boxes also stay visible while the side panel is open
 
 https://github.com/user-attachments/assets/714d35a6-1b93-4244-bbfa-0a0fa91ce468
 

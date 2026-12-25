@@ -551,11 +551,24 @@ public class AuditFixesTest {
         Rig rig = new Rig();
         rig.start();
         rig.box(1, 10, 10, 100, 50, AnchorConstraint.TOP_LEFT);
+        for (String id : new String[] { "old-1920x1080", "old-3440x1440" }) {
+            AnchorLayout old = new AnchorLayout();
+            old.setId(id);
+            old.setName(id);
+            AnchorRegion oldBox = new AnchorRegion();
+            oldBox.setId(1);
+            oldBox.setName("Box");
+            oldBox.setConstraint(AnchorConstraint.TOP_LEFT);
+            oldBox.setWidth(100);
+            oldBox.setHeight(50);
+            old.getRegions().add(oldBox);
+            rig.p.store.oldLayouts.add(old);
+        }
         for (int i = 0; i < 6; i++) {
             rig.p.applyLayoutImportOnClientThread(
                     GSON.fromJson(rig.p.buildExportJson(GSON), JsonElement.class).getAsJsonObject());
         }
-        assertEquals(1, rig.p.store.oldLayouts.size());
+        assertEquals("the two old ones and one backup", 3, rig.p.store.oldLayouts.size());
     }
 
     @Test
@@ -572,6 +585,92 @@ public class AuditFixesTest {
         assertTrue(report.contains("event 199"));
         assertTrue(report.contains("event 150"));
         assertFalse(report.contains("ZEZIMA"));
+    }
+
+    /** Let go of the mouse and wait until the drop is decided. */
+    private static void drop(Rig rig) throws InterruptedException {
+        release(rig);
+        rig.p.snapAndStackOverlays(false);
+        Thread.sleep(200);
+        rig.settle();
+    }
+
+    @Test
+    public void aResetRightAfterADropTakesTheUiOut() throws Exception {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = new FakeUi("timer");
+        u.setPreferredLocation(new Point(900, 800));
+        rig.ui.add(u);
+        rig.settle();
+        dragTo(rig, u, new Point(560, 540));
+        drop(rig);
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("timer"));
+
+        rig.p.buttonObserver.lastHotkeyClickMs = System.currentTimeMillis() + 1; // the right click
+        u.setPreferredLocation(null);
+        rig.settle();
+        assertFalse(rig.p.overlayAssignments.containsKey("timer"));
+    }
+
+    @Test
+    public void uiDraggedAcrossAnotherBoxStaysWhereItIsDropped() throws Exception {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 100, 100, 200, 100, AnchorConstraint.TOP_LEFT);
+        rig.box(2, 800, 600, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("timer", 1);
+        rig.settle();
+        dragTo(rig, u, new Point(850, 640));
+        u.setPreferredLocation(new Point(500, 400));
+        rig.p.snapAndStackOverlays(false);
+        drop(rig);
+        assertFalse(rig.p.overlayAssignments.containsKey("timer"));
+    }
+
+    @Test
+    public void aPlainClickOnUiOverARuneLiteCornerKeepsItInItsBox() throws Exception {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 0, 0, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("timer", 1);
+        rig.settle();
+        dragTo(rig, u, u.getPreferredLocation()); // pressed, not moved
+        release(rig);
+        u.setPreferredLocation(null); // RuneLite snaps it on the release all the same
+        rig.p.snapAndStackOverlays(false);
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("timer"));
+        assertNotNull(u.getPreferredLocation());
+    }
+
+    @Test
+    public void bigUiCanBeTakenOutOfASmallBox() throws Exception {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 60, 30, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("big", 1);
+        u.size = new Dimension(500, 160);
+        rig.settle();
+        Point p = u.getPreferredLocation();
+        dragTo(rig, u, new Point(p.x + 230, p.y + 60));
+        drop(rig);
+        assertFalse(rig.p.overlayAssignments.containsKey("big"));
+    }
+
+    @Test
+    public void uiMadeBiggerFromItsLeftEdgeStaysInItsBox() throws Exception {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 100, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("panel", 1);
+        rig.settle();
+        Point p = u.getPreferredLocation();
+        u.setPreferredSize(new Dimension(400, 20));
+        u.size = new Dimension(400, 20);
+        dragTo(rig, u, new Point(p.x - 360, p.y));
+        drop(rig);
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("panel"));
     }
 
     @Test

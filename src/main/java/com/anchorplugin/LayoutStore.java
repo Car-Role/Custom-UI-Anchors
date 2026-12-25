@@ -177,15 +177,17 @@ final class LayoutStore {
         }
         // The backups another client made by itself mean nothing here, and piled up.
         oldLayouts.removeIf(l -> isAutomaticBackup(l.getId()));
-        Set<String> own = new HashSet<>();
+        Map<String, AnchorLayout> own = new LinkedHashMap<>();
         for (AnchorLayout l : previous.oldLayouts) {
-            own.add(l.getId());
+            own.put(l.getId(), l);
         }
+        // An imported old layout that is also here: skip it when it is the same one, so importing
+        // your own export adds nothing. Otherwise keep both.
+        oldLayouts.removeIf(l -> own.containsKey(l.getId()) && sameContent(own.get(l.getId()), l));
         for (AnchorLayout l : oldLayouts) {
-            if (own.contains(l.getId())) {
-                l.setId(l.getId() + "-imported");
+            if (own.containsKey(l.getId()) && !l.getId().endsWith(IMPORTED_ID)) {
+                l.setId(l.getId() + IMPORTED_ID);
                 l.setName(l.getName() + " (imported)");
-                own.add(l.getId());
             }
         }
         Set<String> imported = new HashSet<>();
@@ -297,9 +299,18 @@ final class LayoutStore {
         }
     }
 
-    /** A name without line breaks or other control characters (it can come from an imported layout). */
-    private static String oneLine(String name) {
-        return name == null ? "" : name.replaceAll("\\p{Cntrl}+", " ").trim();
+    /** A name on one line, and not so long that a dialog that shows it is wider than the screen. */
+    static String oneLine(String name) {
+        String line = name == null ? "" : name.replaceAll("\\p{Cntrl}+", " ").trim();
+        return line.length() > MAX_NAME_CHARS ? line.substring(0, MAX_NAME_CHARS).trim() : line;
+    }
+
+    private static final int MAX_NAME_CHARS = 60;
+    private static final String IMPORTED_ID = "-imported";
+
+    private static boolean sameContent(AnchorLayout a, AnchorLayout b) {
+        return a.getRegions().equals(b.getRegions()) && a.getAssignments().equals(b.getAssignments())
+                && a.getOrder().equals(b.getOrder());
     }
 
     private static void normalizeLayout(AnchorLayout l) {
