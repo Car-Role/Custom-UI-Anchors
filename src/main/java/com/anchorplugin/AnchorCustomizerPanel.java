@@ -150,7 +150,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
                 int row = locationToIndex(e.getPoint());
                 if (row >= 0 && row < listModel.size() && getCellBounds(row, row).contains(e.getPoint())) {
                     // The row shortens a long name, so the tooltip starts with the whole name.
-                    return "Box: " + listModel.get(row).getName() + ". " + super.getToolTipText(e);
+                    String name = listModel.get(row).getName().replace("&", "&amp;").replace("<", "&lt;");
+                    return "<html><b>" + name + "</b><br>" + super.getToolTipText(e).substring("<html>".length());
                 }
                 return super.getToolTipText(e);
             }
@@ -166,9 +167,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         regionList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         regionList.setBackground(ColorScheme.DARKER_GRAY_COLOR);
         regionList.setToolTipText(
-                "Drag entries to reorder layering: the top of the list renders above lower entries, "
-                        + "and overlapping anchors are picked top-first on the canvas. New anchors are added at the bottom. "
-                        + "Use the switch to turn an anchor on or off, and the padlock to lock it.");
+                "<html>Drag a row to change the order. When boxes overlap, the one higher in the list is<br>"
+                        + "drawn on top, and a click picks it first. New anchors are added at the bottom.<br>"
+                        + "Use the switch to turn an anchor on or off, and the padlock to lock it.</html>");
 
         // Click-to-toggle: a click on the padlock at the right edge of a row flips that
         // anchor's lock, and a click on the switch next to it turns the anchor on or off
@@ -189,10 +190,10 @@ public class AnchorCustomizerPanel extends PluginPanel {
                 // thread. No origin rebaseline needed — geometry is untouched.
                 if (zone == ZONE_LOCK) {
                     region.setLocked(!region.isLocked());
+                    plugin.saveRegionsFromAnyThread();
                 } else {
-                    region.setDisabled(!region.isDisabled());
+                    plugin.setAnchorDisabled(region, !region.isDisabled());
                 }
-                plugin.saveRegionsFromAnyThread();
                 regionList.repaint();
             }
         });
@@ -269,8 +270,8 @@ public class AnchorCustomizerPanel extends PluginPanel {
         String pinTip = "<html>The corner or side of the game window this box stays next to.<br>"
                 + "When the window size changes, the box keeps its distance to it.<br><br>"
                 + "<b>Automatic</b>: the plugin picks the nearest corner or side each time you move the box.<br>"
-                + "When the box holds UI and you do not move it for a whole session, the plugin<br>"
-                + "keeps that pin (Manual). Click Automatic here and it stays automatic.<br><br>"
+                + "When you change your layout but leave a box with UI in it where it is, the plugin<br>"
+                + "keeps the pin of that box after the session (Manual). Click Automatic here and it stays automatic.<br><br>"
                 + "<b>Manual</b>: the pin stays where it is until you change it here.<br>"
                 + "Click an arrow to pick the pin yourself.<br><br>"
                 + "This does not move the things inside the box. For that, use <b>Align items in box</b>.</html>";
@@ -347,9 +348,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         pinToChatCheckBox = new JCheckBox("Pin vertically to chatbox");
         pinToChatCheckBox.setBackground(ColorScheme.DARK_GRAY_COLOR);
         pinToChatCheckBox.setToolTipText(
-                "The box moves up and down with the top of the chatbox, so it stays above the chat when it "
-                        + "opens/closes (like RuneLite's own above-chat anchors). Left and right, the box "
-                        + "still follows Pin box to window.");
+                "<html>The box moves up and down with the top of the chatbox, so it stays above the chat<br>"
+                        + "when the chat opens or closes. Left and right, the box still follows Pin box to window.<br>"
+                        + "This does nothing for a box that holds the chatbox itself.</html>");
         pinToChatCheckBox.addActionListener(e -> {
             final boolean on = pinToChatCheckBox.isSelected();
             edit(r -> r.setPinToChat(on));
@@ -433,10 +434,10 @@ public class AnchorCustomizerPanel extends PluginPanel {
         c.gridy++;
         JLabel stackingLabel = new JLabel("Stacking:");
         stackingLabel.setToolTipText(
-                "How multiple overlays inside this anchor are arranged. "
-                        + "Vertical = stacked top-to-bottom. Horizontal = left-to-right. "
-                        + "Fill-Horizontal = rows that wrap when the box fills up. "
-                        + "Fill-Vertical = columns that wrap when the box fills up.");
+                "<html>How the overlays in this box are arranged.<br>"
+                        + "<b>Vertical</b>: from top to bottom.<br><b>Horizontal</b>: from left to right.<br>"
+                        + "<b>Fill-Horizontal</b>: in rows. A new row starts when the box is full.<br>"
+                        + "<b>Fill-Vertical</b>: in columns. A new column starts when the box is full.</html>");
         propertiesPanel.add(stackingLabel, c);
         c.gridy++;
         stackingComboBox = new JComboBox<>(AnchorStacking.values());
@@ -458,9 +459,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         c.gridy++;
         fillLabel = new JLabel("Fill direction:");
         fillLabel.setToolTipText(
-                "Which end of the box the first overlay is placed at when rows/columns wrap. "
-                        + "Fill-Horizontal: left to right or right to left. "
-                        + "Fill-Vertical: top to bottom or bottom to top.");
+                "<html>At which end of the box the first overlay goes.<br>"
+                        + "Fill-Horizontal: left to right or right to left.<br>"
+                        + "Fill-Vertical: top to bottom or bottom to top.</html>");
         propertiesPanel.add(fillLabel, c);
         c.gridy++;
         fillDirectionComboBox = new JComboBox<>(AnchorFillDirection.values());
@@ -490,9 +491,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         c.gridy++;
         wrapLabel = new JLabel("Wrap direction:");
         wrapLabel.setToolTipText(
-                "Which way new rows/columns are added once the first one is full. "
-                        + "Fill-Horizontal: rows top to bottom or bottom to top. "
-                        + "Fill-Vertical: columns left to right or right to left.");
+                "<html>On which side a new row or column is added when the first one is full.<br>"
+                        + "Fill-Horizontal: rows top to bottom or bottom to top.<br>"
+                        + "Fill-Vertical: columns left to right or right to left.</html>");
         propertiesPanel.add(wrapLabel, c);
         c.gridy++;
         wrapDirectionComboBox = new JComboBox<>(AnchorFillDirection.values());
@@ -519,9 +520,9 @@ public class AnchorCustomizerPanel extends PluginPanel {
         // box. "Default" follows the global Stack spacing setting.
         c.gridy++;
         JLabel spacingLabel = new JLabel("Spacing:");
-        spacingLabel.setToolTipText("Gap between items stacked in this box, in pixels. "
-                + "Default follows the Stack spacing setting in the plugin's configuration; "
-                + "0 packs them flush (e.g. orbs, so clicks can't fall between them).");
+        spacingLabel.setToolTipText("<html>The gap between the items in this box, in pixels.<br>"
+                + "Default uses the Stack spacing setting of the plugin.<br>"
+                + "0 leaves no gap, so a click cannot fall between two items.</html>");
         propertiesPanel.add(spacingLabel, c);
         c.gridy++;
         Integer[] spacingChoices = new Integer[MAX_SPACING + 2];
@@ -702,7 +703,7 @@ public class AnchorCustomizerPanel extends PluginPanel {
         withReport(report -> {
             boolean copied = DiagnosticsDialog.copy(report);
             plugin.openIssueForm(report);
-            JOptionPane.showMessageDialog(this, !copied ? CLIPBOARD_BUSY
+            JOptionPane.showMessageDialog(this, !copied ? DiagnosticsDialog.CLIPBOARD_BUSY
                     + "\nThe GitHub form is open in your browser. Use Copy diagnostics to try the copy again."
                     : "The diagnostics are on your clipboard. If the Diagnostics box on GitHub is empty, paste them there.\n"
                             + "Videos and screenshots help a lot.",
@@ -710,14 +711,12 @@ public class AnchorCustomizerPanel extends PluginPanel {
         });
     }
 
-    private static final String CLIPBOARD_BUSY = "Couldn't copy: another program is using the clipboard. Please try again.";
-
     /** Copy text to the clipboard, or tell the user that it did not work. */
     private boolean copyOrWarn(String text) {
         if (DiagnosticsDialog.copy(text)) {
             return true;
         }
-        JOptionPane.showMessageDialog(this, CLIPBOARD_BUSY, "Custom UI Anchors", JOptionPane.ERROR_MESSAGE);
+        JOptionPane.showMessageDialog(this, DiagnosticsDialog.CLIPBOARD_BUSY, "Custom UI Anchors", JOptionPane.ERROR_MESSAGE);
         return false;
     }
 
@@ -739,7 +738,7 @@ public class AnchorCustomizerPanel extends PluginPanel {
     }
 
     public void updateList(List<AnchorRegion> regions) {
-        commitPendingEdits();
+        // Values the user is typing right now stay in their fields (see refreshPropertiesUI).
         isUpdating = true;
         AnchorRegion currentlySelected = selectedRegion;
 
@@ -753,6 +752,7 @@ public class AnchorCustomizerPanel extends PluginPanel {
             for (int i = 0; i < listModel.size(); i++) {
                 if (listModel.get(i).getId() == currentlySelected.getId()) {
                     regionList.setSelectedIndex(i);
+                    regionList.ensureIndexIsVisible(i);
                     selectedRegion = listModel.get(i);
                     break;
                 }
@@ -901,8 +901,11 @@ public class AnchorCustomizerPanel extends PluginPanel {
             return;
         }
         plugin.updateRegion(selectedRegion, change);
-        // Repaint for a new name, after the change ran on the client thread.
-        plugin.runAfterEdits(regionList::repaint);
+        // Show the result after the change ran on the client thread.
+        plugin.runAfterEdits(() -> {
+            regionList.repaint();
+            refreshPropertiesUI();
+        });
     }
 
     /** The user clicked the pin grid, Automatic or Manual. */
@@ -982,9 +985,11 @@ public class AnchorCustomizerPanel extends PluginPanel {
     }
 
     private void restoreOldLayout(String id, String label) {
+        boolean fixed = LayoutStore.isFixedBackup(id);
         int choice = JOptionPane.showConfirmDialog(this,
-                "Replace your anchors (in resizable mode) with the old layout \"" + label + "\"?\n"
-                        + "Your current layout is kept in this menu as \"Layout before the last restore\".",
+                "Replace your anchors (in " + (fixed ? "fixed" : "resizable") + " mode) with the old layout \"" + label + "\"?\n"
+                        + "Your current layout is kept in this menu as \""
+                        + (fixed ? LayoutStore.FIXED_BEFORE_RESTORE_NAME : LayoutStore.BEFORE_RESTORE_NAME) + "\".",
                 "Restore old layout", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
         if (choice == JOptionPane.OK_OPTION) {
             plugin.restoreOldLayout(id);

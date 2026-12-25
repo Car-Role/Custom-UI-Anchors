@@ -8,7 +8,7 @@ https://github.com/user-attachments/assets/7ba959b9-2887-45c4-9f86-2a4a2857afd0
 ## Features
 
 - **Custom anchor boxes**: Create any number of anchor regions and drag overlays into them to group them
-- **Pin box to window**: Each box is pinned to a corner, a side, or the center of the game window, so it stays put when RuneLite is resized. On **Automatic**, the plugin picks the nearest one when you drop a box (a dotted line shows which). Click an arrow in the side panel to pick the pin yourself: the pin is then **Manual** and stays there. An automatic pin also becomes manual after a session in which the box is in use and you do not move it
+- **Pin box to window**: Each box is pinned to a corner, a side, or the center of the game window, so it stays put when RuneLite is resized. On **Automatic**, the plugin picks the nearest one when you drop a box (a dotted line shows which). Click an arrow in the side panel to pick the pin yourself: the pin is then **Manual** and stays there. An automatic pin also becomes manual after a session in which you change your layout but do not move that box (it must have UI in it)
 - **One layout everywhere**: The same layout is used at every window size and on every monitor. Fixed (classic) mode keeps its own layout
 - **Align items in box & stacking**: Control where overlays sit inside a box and how multiple overlays stack (vertical, horizontal, or wrapping fill). This does not move the box itself
 - **On/off switch and padlock**: Each anchor in the side panel list has a switch to turn it off (the box is hidden; its overlays stay where they are but no longer follow the box, until you turn it on again) and a padlock to lock it in place

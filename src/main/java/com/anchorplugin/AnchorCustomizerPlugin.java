@@ -184,6 +184,8 @@ public class AnchorCustomizerPlugin extends Plugin {
     // Ids of the anchors the user created, moved or re-pinned since the plugin started.
     // Not saved. See settlePins. Client thread only.
     private final Set<Integer> touchedThisSession = new HashSet<>();
+    // The user changed something in this client. See settlePins.
+    boolean userEditedThisSession = false;
     private String lastWrittenLayoutsJson = null;
 
     // The RuneLite config profile the live layouts were loaded from. Layouts are never
@@ -435,6 +437,7 @@ public class AnchorCustomizerPlugin extends Plugin {
             return grabbed;
         };
         buttonObserver.hotkeyTest = this::isDragHotkeyActive;
+        buttonObserver.takeOver = this::takePressOverCorner;
         mouseManager.registerMouseListener(0, buttonObserver);
         mouseManager.registerMouseListener(inputListener);
         anchorKeyListener.reset();
@@ -478,6 +481,7 @@ public class AnchorCustomizerPlugin extends Plugin {
         inputListener.cancelDrag();
         inputListener.resetCursorToDefault();
         settlePins();
+        saveOverlayPlaces(null);
         // Write anything not saved yet, then stop saving before the live state is emptied.
         flushPendingSaves(true);
         events.add("Plugin stopped");
@@ -488,12 +492,49 @@ public class AnchorCustomizerPlugin extends Plugin {
         }
     }
 
+    /**
+     * Let RuneLite save where anchored UI is now: of one box, or of all boxes (null). While a box
+     * is on, only the plugin knows that place. Without this, UI of a box that was turned off (or
+     * of a plugin that was turned off) went back to an old place at the next start.
+     */
+    void saveOverlayPlaces(Integer regionId) {
+        if (otherProfileActive()) {
+            return;
+        }
+        for (Map.Entry<String, Integer> a : overlayAssignments.entrySet()) {
+            AnchorRegion box = regionById(anchorRegions, a.getValue());
+            if (box == null || (regionId == null ? box.isDisabled() : box.getId() != regionId)) {
+                continue;
+            }
+            Overlay o = trackedOverlays.get(a.getKey());
+            if (o != null && o.getPreferredLocation() != null) {
+                saveOverlayHandler.accept(o);
+            }
+        }
+    }
+
+    /** Turn a box on or off (the switch in the side panel). */
+    public void setAnchorDisabled(AnchorRegion region, boolean disabled) {
+        region.setDisabled(disabled); // at once, so the switch does not lag
+        clientThread.invoke(() -> {
+            if (!isLive(region)) {
+                return;
+            }
+            if (disabled) {
+                saveOverlayPlaces(region.getId());
+            }
+            userEditedThisSession = true;
+            saveRegions();
+        });
+    }
+
     /** Forget the live anchors and every overlay (the plugin was turned off). Nothing is saved after this. */
     synchronized void clearLiveState() {
         stopped = true;
         activeLayout = null;
         liveResolved = false;
         touchedThisSession.clear();
+        userEditedThisSession = false;
         anchorRegions.clear();
         overlayAssignments.clear();
         overlayOrder.clear();
@@ -502,6 +543,9 @@ public class AnchorCustomizerPlugin extends Plugin {
         // origin from RuneLite, and has to be reset again before we place it.
         originNormalized.clear();
         overlayTargets.clear();
+        lastLayout.clear();
+        renormalizeLater.clear();
+        heldAndMoved = null;
         lastSeenLocations.clear();
         lastExternalMoveTime.clear();
         lastUserMoveTime.clear();
@@ -533,6 +577,12 @@ public class AnchorCustomizerPlugin extends Plugin {
         if (stopped) {
             return;
         }
+        if (pluginManager != null && !pluginManager.isPluginEnabled(this)) {
+            // Off in the new profile. RuneLite stops the plugin in a moment; until then it must
+            // not put that profile's UI into boxes.
+            clearLiveState();
+            return;
+        }
         if (inputListener != null) {
             inputListener.cancelDrag();
         }
@@ -543,11 +593,20 @@ public class AnchorCustomizerPlugin extends Plugin {
             materialize(store.fixed);
         }
         touchedThisSession.clear();
+        userEditedThisSession = false;
         lastSeenLocations.clear();
         resetOverlayRuntimeState();
         requestSnap();
         events.add("RuneLite profile changed, layouts: " + layoutSummary());
         refreshPanel();
+    }
+
+    /**
+     * RuneLite has switched to another config profile and we have not loaded its layouts yet.
+     * Placing UI now would save this profile's positions into the other profile.
+     */
+    private boolean otherProfileActive() {
+        return configProfileIdSupplier.getAsLong() != storeProfileId;
     }
 
     /**
@@ -575,7 +634,7 @@ public class AnchorCustomizerPlugin extends Plugin {
         if (event.getKey().equals("layouts")) {
             String incoming = event.getNewValue();
             // Part of a profile switch: onProfileChanged loads everything at once.
-            if (configProfileIdSupplier.getAsLong() != storeProfileId) {
+            if (otherProfileActive()) {
                 return;
             }
             // Suppress self-triggered reloads when the value matches what we just wrote
@@ -590,6 +649,9 @@ public class AnchorCustomizerPlugin extends Plugin {
             // Re-apply the layer policy to every tracked overlay; applyLayerPolicy only
             // touches overlays whose preferredPosition actually differs from the target.
             clientThread.invoke(() -> {
+                if (otherProfileActive()) {
+                    return;
+                }
                 for (Overlay o : trackedOverlays.values()) {
                     applyLayerPolicy(o);
                 }
@@ -665,6 +727,7 @@ public class AnchorCustomizerPlugin extends Plugin {
         applyAutoPin(region);
         rebaselineOrigin(region);
         touchedThisSession.add(nextId);
+        userEditedThisSession = true;
 
         anchorRegions.add(region);
         markRegionsDirty();
@@ -692,6 +755,7 @@ public class AnchorCustomizerPlugin extends Plugin {
             if (from == to) return;
             anchorRegions.remove(from);
             anchorRegions.add(to, region);
+            userEditedThisSession = true;
             saveRegions();
             final List<AnchorRegion> snap = new ArrayList<>(anchorRegions);
             SwingUtilities.invokeLater(() -> panel.updateList(snap));
@@ -706,6 +770,7 @@ public class AnchorCustomizerPlugin extends Plugin {
                 return;
             }
             anchorRegions.removeIf(r -> r == region);
+            userEditedThisSession = true;
             // Fix A1: clean up every overlay assignment pointing at the deleted region
             // so a) the orphaned overlays stop counting as "assigned" and b) a future
             // region that reuses this id can't silently inherit them.
@@ -810,6 +875,7 @@ public class AnchorCustomizerPlugin extends Plugin {
             applyAutoPin(region);
         }
         boolean pinChanged = pinBefore != region.getConstraint() || chatBefore != region.isPinToChat();
+        userEditedThisSession = true;
         if (moved || pinChanged || manualBefore != region.isManualPin() || keepAutoBefore != region.isKeepAutoPin()) {
             touchedThisSession.add(region.getId());
         }
@@ -833,10 +899,14 @@ public class AnchorCustomizerPlugin extends Plugin {
      * is where the user wants it, so a later small move (maybe at another window size)
      * must not pick a different pin. A box the user set to Automatic in the side panel
      * stays automatic. Returns how many pins became manual.
+     *
+     * Only in a session in which the user changed something. Saving writes the whole layout,
+     * so a second client that was only open must not save at its end: that would undo the
+     * changes made in the first client.
      */
     int settlePins() {
         // Nothing was shown to the user this session, or old pins are not upgraded yet.
-        if (!liveResolved || activeLayout == null || activeLayout.isRepinPending()) {
+        if (!liveResolved || !userEditedThisSession || activeLayout == null || activeLayout.isRepinPending()) {
             return 0;
         }
         Set<Integer> inUse = new HashSet<>(overlayAssignments.values());
@@ -921,6 +991,7 @@ public class AnchorCustomizerPlugin extends Plugin {
     void commitAnchorEdit(AnchorRegion region) {
         if (region != null) {
             touchedThisSession.add(region.getId());
+            userEditedThisSession = true;
             AnchorConstraint pinBefore = region.getConstraint();
             if (!region.isManualPin()) {
                 applyAutoPin(region);
@@ -1089,7 +1160,8 @@ public class AnchorCustomizerPlugin extends Plugin {
                 region.setY(region.getOriginY());
                 return;
             }
-            region.setY(region.getOriginY() + chatPinnedYShift(region.getOriginChatTop(), ct));
+            region.setY(keepOnCanvas(region.getOriginY() + chatPinnedYShift(region.getOriginChatTop(), ct),
+                    region.getHeight(), region.getOriginY(), originH, currentDim.height));
             return;
         }
 
@@ -1263,6 +1335,9 @@ public class AnchorCustomizerPlugin extends Plugin {
         overlayTargets.clear();
         lastExternalMoveTime.clear();
         lastUserMoveTime.clear();
+        lastLayout.clear();
+        renormalizeLater.clear();
+        heldAndMoved = null;
         scanAndReacquireOverlays();
     }
 
@@ -1289,6 +1364,7 @@ public class AnchorCustomizerPlugin extends Plugin {
         }
         AnchorLayout from = activeLayout;
         boolean switching = from != target;
+        boolean firstShown = !liveResolved;
         foldLiveIntoActive();
 
         boolean copied = false;
@@ -1302,9 +1378,9 @@ public class AnchorCustomizerPlugin extends Plugin {
 
         if (switching) {
             materialize(target);
-            resetOverlayRuntimeState();
         }
         liveResolved = true;
+        final boolean scan = switching || firstShown;
         positionsFor = currentDim;
         // A pending pin upgrade (see upgradePinsWhenSteady) waits again from here.
         pinUpgradeSteadyTicks = 0;
@@ -1317,6 +1393,9 @@ public class AnchorCustomizerPlugin extends Plugin {
                     rebaselineOrigin(r);
                 }
             }
+        }
+        if (scan) {
+            resetOverlayRuntimeState();
         }
 
         log.debug("Layout {} -> {} (copied={})", layoutName(from), layoutName(target), copied);
@@ -1487,14 +1566,16 @@ public class AnchorCustomizerPlugin extends Plugin {
         }
         store.legacyPickPending = false;
         layoutsDirty = true;
-        if (activeLayout == store.main) {
-            materialize(store.main);
+        userEditedThisSession = true;
+        AnchorLayout target = LayoutStore.isFixedBackup(oldId) ? store.fixed : store.main;
+        if (activeLayout == target) {
+            materialize(target);
             resetOverlayRuntimeState();
             // The next logged-in tick derives positions for this canvas.
             liveResolved = false;
             requestSnap();
         }
-        events.add("Restored old layout " + name + ": " + store.main.getRegions().size() + " anchors");
+        events.add("Restored old layout " + name + ": " + target.getRegions().size() + " anchors");
         flushPendingSaves(true);
         refreshPanel();
     }
@@ -1568,7 +1649,7 @@ public class AnchorCustomizerPlugin extends Plugin {
      * capture-phase drags (up to ~50 Hz). Force-flush on shutDown and layout switches.
      */
     synchronized void flushPendingSaves(boolean force) {
-        if (stopped || configProfileIdSupplier.getAsLong() != storeProfileId) {
+        if (stopped || otherProfileActive()) {
             return;
         }
         if (!regionsDirty && !assignmentsDirty && !orderDirty && !layoutsDirty) {
@@ -1612,6 +1693,7 @@ public class AnchorCustomizerPlugin extends Plugin {
 
     private void markAssignmentsDirty() {
         assignmentsDirty = true;
+        userEditedThisSession = true; // only the user puts UI into a box or takes it out
     }
 
     /**
@@ -1642,6 +1724,9 @@ public class AnchorCustomizerPlugin extends Plugin {
         // few ms here is eating frame budget. Logged at debug so it shows up in
         // client.log (debug is enabled there) without spamming normal users' consoles.
         final long tickStartNanos = System.nanoTime();
+        if (otherProfileActive()) {
+            return;
+        }
         try {
             tickInternal();
         } finally {
@@ -1705,6 +1790,9 @@ public class AnchorCustomizerPlugin extends Plugin {
                     positionsFor = currentDim;
                 }
 
+                if (loggedIn) {
+                    rememberPlayerName();
+                }
                 if (!inStartupGrace && loggedIn) {
                     // Show the layout for the current client mode: on the first
                     // logged-in tick, and on a fixed/resizable toggle. activateLayout
@@ -1816,6 +1904,9 @@ public class AnchorCustomizerPlugin extends Plugin {
      */
     @Subscribe
     public void onBeforeRender(BeforeRender event) {
+        if (otherProfileActive()) {
+            return;
+        }
         reassertOverlayPositions();
         makeRoomForHeldGroup();
     }
@@ -2096,6 +2187,8 @@ public class AnchorCustomizerPlugin extends Plugin {
     private final Set<String> originNormalized = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> lastNormalizeTime = new ConcurrentHashMap<>();
     private static final long RENORMALIZE_INTERVAL_MS = 5000L;
+    // Moved by something other than the user; its origin is reset once the interval has passed.
+    private final Set<String> renormalizeLater = new HashSet<>();
 
     // Last anchored target position computed for each assigned overlay during the tick's
     // positioning pass. Re-applied every rendered frame in onBeforeRender so a RuneLite
@@ -2183,7 +2276,7 @@ public class AnchorCustomizerPlugin extends Plugin {
         // empty-regions early return means that if every region was just deleted, the
         // onBeforeRender pass stops re-positioning overlays immediately.
         overlayTargets.clear();
-        if (anchorRegions.isEmpty())
+        if (!liveResolved || anchorRegions.isEmpty())
             return;
 
         // Snapshot regions once per call (defensive against EDT/panel edits)
@@ -2340,6 +2433,13 @@ public class AnchorCustomizerPlugin extends Plugin {
                 }
             }
 
+            if (!foundInRegion && !isDraggingThis && assignedRegionId != null && buckets.containsKey(assignedRegionId)
+                    && isInOwnBox(overlayId, regionById(regionsSnapshot, assignedRegionId), center)) {
+                buckets.get(assignedRegionId).add(overlay);
+                alreadyBucketed.add(overlayId);
+                foundInRegion = true;
+            }
+
             if (!foundInRegion) {
                 if (isDraggingThis && assignedRegionId != null && buckets.containsKey(assignedRegionId)) {
                     // Mid-drag across empty space: keep in old bucket so others don't reshuffle.
@@ -2361,6 +2461,7 @@ public class AnchorCustomizerPlugin extends Plugin {
                         // Keep this place after a restart. RuneLite only saves a drag it ends
                         // itself, not one that ended because the hotkey was let go first.
                         saveOverlayHandler.accept(overlay);
+                        lastLayout.remove(overlayId);
                         overlayAssignments.remove(overlayId);
                         originNormalized.remove(overlayId);
                         markAssignmentsDirty();
@@ -2603,6 +2704,8 @@ public class AnchorCustomizerPlugin extends Plugin {
                 // origin=CENTER/... with an absolute location -> rendered far away -> mis-captured by
                 // another region. Defer until the mouse is up; normalized overlays are safe to write.
                 if (shouldDeferApply(overlayId)) continue;
+                // Held by the mouse, maybe being moved on the AWT thread at this moment.
+                if (overlay == buttonObserver.getGrabbedOverlay()) continue;
 
                 // Neutralize any RIGHT/CENTRE/BOTTOM origin RuneLite assigned on the last drag, once,
                 // so preferredLocation is absolute again; write the absolute target; then apply the
@@ -2616,6 +2719,7 @@ public class AnchorCustomizerPlugin extends Plugin {
                 // closing the 1-frame gap where a RuneLite relayout would otherwise show
                 // the overlay at its default position until the next client tick.
                 overlayTargets.put(overlayId, new Point(targetX, targetY));
+                lastLayout.put(overlayId, new Rectangle(targetX, targetY, ws[i], hs[i]));
             }
         }
 
@@ -2838,6 +2942,10 @@ public class AnchorCustomizerPlugin extends Plugin {
             if (dropped) {
                 heldAndMoved = null;
                 AnchorRegion box = anchorsSeenDuringDrag ? enabledRegionAt(heldCenter) : null;
+                AnchorRegion own = regionById(anchorRegions, assigned);
+                if (box == null && own != null && !own.isDisabled() && isInOwnBox(id, own, heldCenter)) {
+                    box = own;
+                }
                 if (box != null) {
                     // Put it back where the user let go. The capture pass then handles it like any
                     // other drop, and also finds its place among the items in the box.
@@ -2856,7 +2964,7 @@ public class AnchorCustomizerPlugin extends Plugin {
             if (box != null && box.isDisabled()) {
                 continue; // a box that is off keeps its UI for when it is turned on again
             }
-            if (dropped || userClick) {
+            if (dropped || (userClick && trackedOverlays.containsKey(id))) {
                 overlayAssignments.remove(id);
                 trackedOverlays.remove(id);
                 forgetMoves(id);
@@ -2866,6 +2974,31 @@ public class AnchorCustomizerPlugin extends Plugin {
                 placeInBox(overlay, id, box);
             }
         }
+    }
+
+    // Where the layout put each item last, with its size. Client-thread only.
+    private final Map<String, Rectangle> lastLayout = new HashMap<>();
+
+    /**
+     * Whether a drop at {@code center} is still in the box the UI was already in. Counts the
+     * place of every item in the box, because a stack can be bigger than its box: there a tiny
+     * move of an item at the end counted as a drop outside. Also true while the boxes are not
+     * shown: moving UI inside its own box is never a wish to take it out.
+     */
+    private boolean isInOwnBox(String overlayId, AnchorRegion box, Point center) {
+        Rectangle area = box.getBounds();
+        for (Map.Entry<String, Rectangle> e : lastLayout.entrySet()) {
+            if (Integer.valueOf(box.getId()).equals(overlayAssignments.get(e.getKey()))
+                    && (e.getKey().equals(overlayId) || isDrawn(e.getKey()))) {
+                area = area.union(e.getValue());
+            }
+        }
+        return area.contains(center);
+    }
+
+    private boolean isDrawn(String overlayId) {
+        Overlay o = trackedOverlays.get(overlayId);
+        return o != null && !o.getBounds().isEmpty();
     }
 
     private void placeInBox(Overlay overlay, String id, AnchorRegion box) {
@@ -3127,6 +3260,30 @@ public class AnchorCustomizerPlugin extends Plugin {
                 (int) (e.getY() / (stretched.height / real.getHeight())));
     }
 
+    /**
+     * RuneLite shows a movable marker at each of its corners while the drag hotkey is held, and
+     * takes every press on it. With one of our boxes there, the player meant the box (or the UI
+     * in it): it is drawn there, and lights up. So we take that press before RuneLite sees it.
+     */
+    private boolean takePressOverCorner(java.awt.event.MouseEvent e) {
+        if (inputListener == null || !isDragHotkeyActive(e) || !isInGame() || !isOverlaysVisible()) {
+            return false;
+        }
+        Point p = toCanvasPoint(e);
+        if (!isSnapCorner(getMovableOverlayAt(p))) {
+            return false;
+        }
+        Overlay ui = getCapturableOverlayAt(p);
+        boolean anchoredUi = ui != null && overlayAssignments.containsKey(overlayKey(ui));
+        if (!anchoredUi && inputListener.pickTopAnchorAt(p) == null) {
+            return false;
+        }
+        java.awt.event.MouseEvent press = new java.awt.event.MouseEvent((java.awt.Component) e.getSource(), e.getID(),
+                e.getWhen(), e.getModifiersEx(), p.x, p.y, e.getClickCount(), e.isPopupTrigger(), e.getButton());
+        inputListener.mousePressed(press);
+        return press.isConsumed();
+    }
+
     /** Like {@link #getMovableOverlayAt} but ignores overlays we never anchor (snap corners, screen markers). */
     public Overlay getCapturableOverlayAt(Point p) {
         return overlayAt(p, true);
@@ -3208,7 +3365,9 @@ public class AnchorCustomizerPlugin extends Plugin {
     }
 
     private void scanAndReacquireOverlays() {
-        if (overlayAssignments.isEmpty()) {
+        // Before the first logged-in tick the live layout is only a guess (fixed or resizable),
+        // so no UI is placed yet: it would move UI of a player in the other mode.
+        if (!liveResolved || overlayAssignments.isEmpty()) {
             return;
         }
 
@@ -3238,7 +3397,7 @@ public class AnchorCustomizerPlugin extends Plugin {
 
                 // Fix L1: seed preferredLocation if missing or out-of-region
                 AnchorRegion region = regionsById.get(assignedRegionId);
-                if (region != null) {
+                if (region != null && !region.isDisabled()) { // a box that is off leaves its UI alone
                     Point loc = absoluteTopLeftOf(overlay);
                     Rectangle regionBounds = region.getBounds();
                     // Also without a preferredLocation: UI in a RuneLite corner that happens to be
@@ -3273,11 +3432,22 @@ public class AnchorCustomizerPlugin extends Plugin {
      * to associate an overlay with a region is now the explicit drag-drop path in
      * {@link #onOverlayDragged(Overlay)}.
      */
+    private boolean isMouseOn(Overlay overlay) {
+        Point mouse = mouseCanvasSupplier.get();
+        Rectangle b = overlay.getBounds();
+        if (mouse == null || b.isEmpty()) {
+            return false;
+        }
+        b = new Rectangle(b); // getBounds can be the overlay's own object
+        b.grow(20, 20); // the overlay is drawn a moment behind the mouse
+        return b.contains(mouse);
+    }
+
     private void runFusedOverlayWalk() {
         final Set<Overlay> present = Collections.newSetFromMap(new IdentityHashMap<>());
         movableOverlayByKey.clear();
         final long now = System.currentTimeMillis();
-        final boolean userDrag = userMouseDragPossible();
+        final boolean userDrag = userMouseDragPossible() && !isAnchorBeingDragged();
         final Overlay ourDragged = inputListener != null ? inputListener.getDraggedOverlay() : null;
         // The overlay the user's press actually grabbed. When known, only IT counts as user-moved
         // while the button is down — other overlays moving meanwhile (e.g. neighbours we push
@@ -3321,26 +3491,39 @@ public class AnchorCustomizerPlugin extends Plugin {
                     heldTopLeft = hb.getLocation();
                 }
                 Point last = lastSeenLocations.get(id);
-                if (last != null && !cur.equals(last)) {
+                // Whether the user can be the one moving it: it is the overlay the press grabbed.
+                // When we do not know what the press grabbed, the mouse has to be on it.
+                final boolean byUser = ourDragged == ov || (userDrag && uiPress
+                        && (pressGrabbed == ov || (pressGrabbed == null && isMouseOn(ov))));
+                // UI in a RuneLite corner has no location before its first move.
+                final boolean leftCorner = last == null && byUser && pressGrabbed == ov
+                        && buttonObserver.getLocationAtPress() == null;
+                if (leftCorner || (last != null && !cur.equals(last))) {
                     // Back off only for a move the user can be making. When another plugin keeps
                     // moving its own overlay, backing off meant the box never placed it (GitHub
                     // issue #27).
-                    if (ourDragged == ov || (userDrag && uiPress)) {
+                    if (byUser) {
                         lastExternalMoveTime.put(id, now);
                     }
                     // Only a move made while the user's left button was held (or our own
                     // overlay drag is the source) counts as a user drag eligible to
                     // re-home the overlay in the capture pass.
-                    if (ourDragged == ov || (userDrag && uiPress && (pressGrabbed == null || pressGrabbed == ov))) {
+                    if (byUser) {
                         lastUserMoveTime.put(id, now);
                     }
                     // RuneLite may have re-derived this overlay's origin during the drag; re-arm
                     // normalization so the next settle resets it back to LEFT/TOP. At most once
                     // every few seconds for moves the user didn't make: a reset writes config.
-                    if (ourDragged == ov || (userDrag && uiPress)
-                            || now - lastNormalizeTime.getOrDefault(id, 0L) >= RENORMALIZE_INTERVAL_MS) {
+                    if (byUser) {
                         originNormalized.remove(id);
+                    } else {
+                        renormalizeLater.add(id);
                     }
+                }
+                if (renormalizeLater.contains(id)
+                        && now - lastNormalizeTime.getOrDefault(id, 0L) >= RENORMALIZE_INTERVAL_MS) {
+                    renormalizeLater.remove(id);
+                    originNormalized.remove(id);
                 }
             }
             return false; // scan all
@@ -3462,6 +3645,7 @@ public class AnchorCustomizerPlugin extends Plugin {
         foldLiveIntoActive();
         imported.keepReplacedBy(store);
         store = imported;
+        userEditedThisSession = true;
         legacyPickAttempts = 0;
 
         // Drop all runtime state derived from the previous layouts and show the imported
@@ -3487,7 +3671,7 @@ public class AnchorCustomizerPlugin extends Plugin {
     // recent events. Read-only; nothing leaves the machine unless the user pastes it.
 
     private static final Set<String> INTERNAL_CONFIG_KEYS = new HashSet<>(java.util.Arrays.asList(
-            "layouts", "regionJson", "regionProfiles", "overlayAssignments", "overlayOrder", "selectedRegionId"));
+            "layouts", "layoutsUnreadable", "regionJson", "regionProfiles", "overlayAssignments", "overlayOrder", "selectedRegionId"));
 
     // Enabled plugins whose names match these have interfered with anchors in past issues
     // (renderers, cursor plugins, chat and infobox plugins, stretched mode).
@@ -3520,6 +3704,17 @@ public class AnchorCustomizerPlugin extends Plugin {
 
     public void openIssueForm(String report) {
         LinkBrowser.browse(DiagnosticsReport.issueUrl(report));
+    }
+
+    private static final int MAX_SAVED_LAYOUT_CHARS = 15_000;
+    // The last character name seen, to leave it out of the report at the login screen too.
+    private String playerName = null;
+
+    private void rememberPlayerName() {
+        Player local = client.getLocalPlayer();
+        if (local != null && local.getName() != null) {
+            playerName = local.getName();
+        }
     }
 
     private String collectDiagnostics() {
@@ -3587,7 +3782,14 @@ public class AnchorCustomizerPlugin extends Plugin {
         JsonArray plugins = new JsonArray();
         enabledPlugins.forEach(plugins::add);
         sections.put("Enabled plugins (" + enabledPlugins.size() + ")", g.toJson(plugins));
-        sections.put("Saved layouts (importable with Import layout)", buildExportJson(g));
+        String saved = buildExportJson(g);
+        if (saved.length() > MAX_SAVED_LAYOUT_CHARS) {
+            // The layouts in use matter; the old ones only make the report too long.
+            JsonObject inUse = store.toExport(g);
+            inUse.remove("oldLayouts");
+            saved = g.toJson(inUse);
+        }
+        sections.put("Saved layouts (importable with Import layout)", saved);
 
         Map<String, String> redactions = new LinkedHashMap<>();
         String home = System.getProperty("user.home");
@@ -3596,9 +3798,9 @@ public class AnchorCustomizerPlugin extends Plugin {
             redactions.put(home.replace('\\', '/'), "~");
             redactions.put(home.replace("\\", "\\\\"), "~");
         }
-        Player local = client.getLocalPlayer();
-        if (local != null && local.getName() != null) {
-            redactions.put(local.getName(), "<player>");
+        rememberPlayerName();
+        if (playerName != null) {
+            redactions.put(playerName, "<player>");
         }
 
         return DiagnosticsReport.render(summary, sections, events.snapshot(), redactions);

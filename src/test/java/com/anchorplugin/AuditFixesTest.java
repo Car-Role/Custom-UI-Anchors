@@ -286,6 +286,70 @@ public class AuditFixesTest {
         assertEquals("mine", rig.p.store.old(LayoutStore.BEFORE_RESET_ID).getRegions().get(0).getName());
     }
 
+    @Test
+    public void aProfileSwitchNeverSavesUiPositionsIntoTheOtherProfile() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("timer", 1);
+        rig.settle();
+        rig.saved.clear();
+        rig.profile = 2L;
+        u.setPreferredLocation(new Point(10, 10)); // RuneLite loaded the other profile's place
+        rig.p.onClientTick(null);
+        rig.p.onBeforeRender(null);
+        assertTrue(rig.saved.isEmpty());
+        assertEquals(new Point(10, 10), u.getPreferredLocation());
+    }
+
+    @Test
+    public void uiIsNotPlacedBeforeTheRealLayoutIsKnown() {
+        // "timer" is in a box in resizable mode, and in a free place in fixed mode.
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        rig.p.overlayAssignments.put("timer", 1);
+        rig.p.store.ensureFixed().setUnseeded(false);
+        rig.p.saveRegions();
+        rig.p.flushPendingSaves(true);
+
+        Rig fixed = new Rig();
+        fixed.cfg.layouts = rig.cfg.layouts;
+        FakeUi u = new FakeUi("timer");
+        u.setPreferredLocation(new Point(10, 400));
+        fixed.ui.add(u);
+        fixed.p.loadLayouts();
+        fixed.settle();
+        fixed.p.activateLayout(fixed.p.store.fixed, new Dimension(765, 503));
+        fixed.settle();
+        assertEquals(new Point(10, 400), u.getPreferredLocation());
+    }
+
+    @Test
+    public void aFixedModeLayoutIsKeptAndRestoredToFixedMode() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 10, 10, 100, 50, AnchorConstraint.TOP_LEFT).setName("mine");
+        rig.p.store.ensureFixed().getRegions().add(LayoutStoreTest.region(1, "my fixed", 5, 5, AnchorConstraint.TOP_LEFT, 765, 503));
+        rig.cfg.layouts = "";
+        rig.p.reloadLayoutsFromConfig();
+        rig.p.restoreOldLayoutOnClientThread(LayoutStore.FIXED_BEFORE_RESET_ID);
+        assertEquals("my fixed", rig.p.store.fixed.getRegions().get(0).getName());
+        assertTrue(rig.p.store.main.getRegions().isEmpty());
+    }
+
+    @Test
+    public void aBoxPinnedToTheChatStaysOnASmallWindow() {
+        Rig rig = new Rig();
+        rig.start();
+        AnchorRegion r = rig.box(1, 10, 300, 100, 50, AnchorConstraint.TOP_LEFT);
+        r.setPinToChat(true);
+        r.setOriginChatTop(915);
+        rig.chatTop = 435;
+        rig.resizeTo(1000, 600);
+        assertEquals(0, r.getY());
+    }
+
     // GitHub issue #33
     @Test
     public void uiResetWithTheHotkeyLeavesItsBox() {
@@ -406,6 +470,108 @@ public class AuditFixesTest {
         b.grabbedOverlay = null;
         b.lastLeftReleaseMs = System.currentTimeMillis();
         b.lastHotkeyClickMs = b.lastLeftReleaseMs;
+    }
+
+    @Test
+    public void uiOfABoxThatIsOffIsNotTouchedAtTheNextStart() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 100, 100, AnchorConstraint.TOP_LEFT).setDisabled(true);
+        FakeUi u = rig.anchoredUi("a", 1);
+        u.setPreferredLocation(new Point(20, 20));
+        FakeUi inCorner = rig.anchoredUi("b", 1);
+        rig.settle();
+        rig.settle();
+        assertEquals(new Point(20, 20), u.getPreferredLocation());
+        assertNull(inCorner.getPreferredLocation());
+        assertEquals(2, rig.p.overlayAssignments.size());
+    }
+
+    @Test
+    public void aTinyMoveInAStackBiggerThanItsBoxKeepsTheUiInTheBox() throws Exception {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 100, 100, AnchorConstraint.TOP_LEFT);
+        for (String name : new String[] { "a", "b", "c" }) {
+            rig.anchoredUi(name, 1).size = new Dimension(129, 80);
+        }
+        rig.settle();
+        FakeUi a = (FakeUi) rig.ui.get(0);
+        Point p = a.getPreferredLocation();
+        dragTo(rig, a, new Point(p.x + 1, p.y));
+        release(rig);
+        Thread.sleep(200);
+        rig.settle();
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("a"));
+
+        // Really taken out: far from everything in the box.
+        dragTo(rig, a, new Point(20, 20));
+        release(rig);
+        Thread.sleep(200);
+        rig.settle();
+        assertFalse(rig.p.overlayAssignments.containsKey("a"));
+        assertEquals(new Point(20, 20), a.getPreferredLocation());
+        assertTrue("its place is saved", rig.saved.get(rig.saved.size() - 1) == a);
+    }
+
+    @Test
+    public void uiMovedInsideItsOwnHiddenBoxStaysInIt() throws Exception {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("a", 1);
+        rig.settle();
+        Point p = u.getPreferredLocation();
+        dragTo(rig, u, new Point(p.x + 3, p.y));
+        rig.hotkey = false;
+        release(rig);
+        rig.p.snapAndStackOverlays(false);
+        Thread.sleep(200);
+        rig.settle();
+        assertEquals(Integer.valueOf(1), rig.p.overlayAssignments.get("a"));
+    }
+
+    @Test
+    public void thePlaceOfAnchoredUiIsSavedWhenTheBoxStopsHoldingIt() {
+        Rig rig = new Rig();
+        rig.start();
+        AnchorRegion r = rig.box(1, 500, 500, 200, 100, AnchorConstraint.TOP_LEFT);
+        FakeUi u = rig.anchoredUi("a", 1);
+        rig.settle();
+        r.setX(900);
+        rig.settle();
+        rig.saved.clear();
+        rig.p.saveOverlayPlaces(1);
+        assertEquals(Collections.singletonList(u), rig.saved);
+        assertEquals(980, u.getPreferredLocation().x);
+    }
+
+    @Test
+    public void importingYourOwnExportsDoesNotPileUpOldLayouts() {
+        Rig rig = new Rig();
+        rig.start();
+        rig.box(1, 10, 10, 100, 50, AnchorConstraint.TOP_LEFT);
+        for (int i = 0; i < 6; i++) {
+            rig.p.applyLayoutImportOnClientThread(
+                    GSON.fromJson(rig.p.buildExportJson(GSON), JsonElement.class).getAsJsonObject());
+        }
+        assertEquals(1, rig.p.store.oldLayouts.size());
+    }
+
+    @Test
+    public void aLongReportKeepsTheRecentEventsAndHidesTheNameInAnyCase() {
+        java.util.Map<String, String> sections = new java.util.LinkedHashMap<>();
+        sections.put("Saved layouts", String.join("", Collections.nCopies(80_000, "x")));
+        List<String> events = new ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            events.add("event " + i + " ZEZIMA");
+        }
+        String report = DiagnosticsReport.render(new java.util.LinkedHashMap<>(), sections, events,
+                Collections.singletonMap("Zezima", "<player>"));
+        assertTrue(report.length() <= DiagnosticsReport.MAX_REPORT_CHARS);
+        assertTrue(report.contains("event 199"));
+        assertTrue(report.contains("event 150"));
+        assertFalse(report.contains("ZEZIMA"));
     }
 
     @Test

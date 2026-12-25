@@ -36,7 +36,7 @@ public interface AnchorCustomizerConfig extends Config {
         return true;
     }
 
-    @ConfigItem(keyName = "anchorVisibility", name = "Show anchors", description = "When anchor boxes are shown on the canvas: only while the drag hotkey is held, only while an overlay is being dragged, or never outside the side panel. Anchors are always shown (and editable) while the Custom UI Anchors side panel is open.", position = 5)
+    @ConfigItem(keyName = "anchorVisibility", name = "Show anchors", description = "When anchor boxes are shown on the canvas: only while the drag hotkey is held, only while an overlay is being dragged, or never outside the side panel. Anchors are always shown while the Custom UI Anchors side panel is open; hold the drag hotkey to move them.", position = 5)
     default AnchorVisibility anchorVisibility() {
         return AnchorVisibility.HOTKEY_HELD;
     }

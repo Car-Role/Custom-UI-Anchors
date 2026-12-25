@@ -69,6 +69,9 @@ public class MouseButtonObserver extends MouseAdapter {
     // Resolves at press time which overlay (if any) the press grabs; set by the plugin.
     Function<MouseEvent, Overlay> grabTest = e -> null;
 
+    // Handles a left press before RuneLite sees it. True = handled; set by the plugin.
+    Predicate<MouseEvent> takeOver = e -> false;
+
     // Whether the drag hotkey is held for this event; set by the plugin.
     Predicate<MouseEvent> hotkeyTest = e -> false;
 
@@ -85,6 +88,9 @@ public class MouseButtonObserver extends MouseAdapter {
             lastGrabbedOverlay = grabbed;
             if (pressHadHotkey) {
                 lastHotkeyClickMs = System.currentTimeMillis();
+            }
+            if (takeOver.test(e)) {
+                e.consume();
             }
         } else if (SwingUtilities.isRightMouseButton(e) && hotkeyTest.test(e)) {
             lastHotkeyClickMs = System.currentTimeMillis();

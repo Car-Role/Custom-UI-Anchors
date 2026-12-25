@@ -123,6 +123,10 @@ public class AnchorInputListener implements MouseListener {
         // when OverlayRenderer can't grab it (observed with 117 HD). We consume either way so
         // the press can never fall through to the game and rotate the camera.
         Overlay overlay = plugin.getMovableOverlayAt(mousePos);
+        if (AnchorCustomizerPlugin.isSnapCorner(overlay)) {
+            // RuneLite's corner marker lies over the box: look at what is under it.
+            overlay = plugin.getCapturableOverlayAt(mousePos);
+        }
         if (overlay != null) {
             beginOverlayDrag(overlay, mousePos);
             if (region != null) {
@@ -522,7 +526,10 @@ public class AnchorInputListener implements MouseListener {
         // just before/after us). It decides resize-vs-move from the cursor at press time, so if
         // we overwrote it with our anchor MOVE/resize cursor it would mis-pick resize and the
         // overlay wouldn't drag (the regression that broke dragging UI inside a region).
-        if (plugin.isMovableOverlayAt(e.getPoint())) {
+        // RuneLite's corner markers are the exception: a press on a box under one is ours.
+        Overlay over = plugin.getMovableOverlayAt(e.getPoint());
+        if (over != null && (!AnchorCustomizerPlugin.isSnapCorner(over)
+                || plugin.getCapturableOverlayAt(e.getPoint()) != null || pickTopAnchorAt(e.getPoint()) == null)) {
             return e;
         }
 

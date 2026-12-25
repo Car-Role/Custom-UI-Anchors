@@ -21,6 +21,7 @@ final class DiagnosticsReport {
 
     // GitHub caps an issue body at 65,536 characters; leave room for the user's own text.
     static final int MAX_REPORT_CHARS = 50_000;
+    static final int MIN_EVENTS = 50;
     // GitHub answers 414 above roughly 8k characters of URL.
     static final int MAX_URL_CHARS = 7_500;
 
@@ -41,6 +42,21 @@ final class DiagnosticsReport {
                          List<String> events, Map<String, String> redactions) {
         List<String> kept = new ArrayList<>(events);
         String report = redact(build(summary, sections, kept, events.size()), redactions);
+        while (report.length() > MAX_REPORT_CHARS && kept.size() > MIN_EVENTS) {
+            kept = new ArrayList<>(kept.subList(kept.size() - Math.max(MIN_EVENTS, kept.size() / 2), kept.size()));
+            report = redact(build(summary, sections, kept, events.size()), redactions);
+        }
+        if (report.length() > MAX_REPORT_CHARS && !sections.isEmpty()) {
+            // Shorten the longest section before the last events: those say what happened.
+            Map<String, String> shorter = new java.util.LinkedHashMap<>(sections);
+            String longest = java.util.Collections.max(sections.entrySet(),
+                    java.util.Comparator.comparingInt(s -> s.getValue().length())).getKey();
+            String body = sections.get(longest);
+            int length = Math.max(0, body.length() - (report.length() - MAX_REPORT_CHARS) - 100);
+            shorter.put(longest, body.substring(0, length) + "\n(cut short)");
+            sections = shorter;
+            report = redact(build(summary, sections, kept, events.size()), redactions);
+        }
         while (report.length() > MAX_REPORT_CHARS && !kept.isEmpty()) {
             kept = new ArrayList<>(kept.subList(kept.size() / 2, kept.size()));
             if (kept.size() == 1) {
@@ -90,7 +106,9 @@ final class DiagnosticsReport {
         for (Map.Entry<String, String> r : redactions.entrySet()) {
             String secret = r.getKey();
             if (secret != null && secret.length() >= 3) {
-                out = out.replace(secret, r.getValue());
+                out = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(secret),
+                        java.util.regex.Pattern.CASE_INSENSITIVE).matcher(out)
+                        .replaceAll(java.util.regex.Matcher.quoteReplacement(r.getValue()));
             }
         }
         return out;

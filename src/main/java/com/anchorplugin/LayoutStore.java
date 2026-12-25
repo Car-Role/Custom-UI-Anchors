@@ -43,6 +43,10 @@ final class LayoutStore {
     static final String FIXED_BEFORE_IMPORT_NAME = "Fixed mode layout before the last import";
     static final String BEFORE_RESET_ID = "before-reset";
     static final String BEFORE_RESET_NAME = "Layout before the settings reset";
+    static final String FIXED_BEFORE_RESET_ID = "fixed-before-reset";
+    static final String FIXED_BEFORE_RESET_NAME = "Fixed mode layout before the settings reset";
+    static final String FIXED_BEFORE_RESTORE_ID = "fixed-before-restore";
+    static final String FIXED_BEFORE_RESTORE_NAME = "Fixed mode layout before the last restore";
     static final String BEFORE_PICK_ID = "before-first-login";
     static final String BEFORE_PICK_NAME = "Layout edited before the first login";
     static final int VERSION = 1;
@@ -102,6 +106,16 @@ final class LayoutStore {
 
     // ---- Restore --------------------------------------------------------------------
 
+    /** Whether the plugin made this old layout by itself, before a restore, an import and so on. */
+    static boolean isAutomaticBackup(String oldId) {
+        return oldId.startsWith("before-") || isFixedBackup(oldId);
+    }
+
+    /** Whether an old layout is a fixed-mode one. It is restored into the fixed-mode layout. */
+    static boolean isFixedBackup(String oldId) {
+        return oldId != null && oldId.startsWith("fixed-");
+    }
+
     /**
      * Replace the layout with an old one. The layout being replaced is kept as
      * "Layout before the last restore", so one restore can always be undone.
@@ -113,6 +127,12 @@ final class LayoutStore {
         }
         AnchorLayout content = newLayout(null, null);
         copyContent(source, content); // source may be the backup slot we are about to replace
+        if (isFixedBackup(oldId)) {
+            keepOld(FIXED_BEFORE_RESTORE_ID, FIXED_BEFORE_RESTORE_NAME, ensureFixed());
+            copyContent(content, fixed);
+            fixed.setUnseeded(false);
+            return true;
+        }
         keepOld(BEFORE_RESTORE_ID, BEFORE_RESTORE_NAME, main);
         copyContent(content, main);
         main.setLegacyKey(source.getLegacyKey());
@@ -139,6 +159,9 @@ final class LayoutStore {
             if (previous.main != null && !previous.main.getRegions().isEmpty()) {
                 s.keepOld(BEFORE_RESET_ID, BEFORE_RESET_NAME, previous.main);
             }
+            if (previous.fixed != null && !previous.fixed.getRegions().isEmpty()) {
+                s.keepOld(FIXED_BEFORE_RESET_ID, FIXED_BEFORE_RESET_NAME, previous.fixed);
+            }
         }
         return s;
     }
@@ -152,6 +175,8 @@ final class LayoutStore {
         if (previous == null) {
             return;
         }
+        // The backups another client made by itself mean nothing here, and piled up.
+        oldLayouts.removeIf(l -> isAutomaticBackup(l.getId()));
         Set<String> own = new HashSet<>();
         for (AnchorLayout l : previous.oldLayouts) {
             own.add(l.getId());
@@ -159,6 +184,7 @@ final class LayoutStore {
         for (AnchorLayout l : oldLayouts) {
             if (own.contains(l.getId())) {
                 l.setId(l.getId() + "-imported");
+                l.setName(l.getName() + " (imported)");
                 own.add(l.getId());
             }
         }
@@ -532,8 +558,10 @@ final class LayoutStore {
         if (fixed != null) {
             root.add("fixedLayout", gson.toJsonTree(fixed));
         }
-        if (!oldLayouts.isEmpty()) {
-            root.add("oldLayouts", gson.toJsonTree(oldLayouts));
+        List<AnchorLayout> old = new ArrayList<>(oldLayouts);
+        old.removeIf(l -> isAutomaticBackup(l.getId()));
+        if (!old.isEmpty()) {
+            root.add("oldLayouts", gson.toJsonTree(old));
         }
         return root;
     }

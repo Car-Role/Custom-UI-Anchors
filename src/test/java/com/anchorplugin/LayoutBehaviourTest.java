@@ -568,13 +568,17 @@ public class LayoutBehaviourTest {
         assertEquals(0, first.p.settlePins());
         first.p.flushPendingSaves(true);
 
-        // Session 2: the user plays and moves nothing.
+        // Session 2: the user moves nothing.
         Rig second = new Rig();
         second.cfg.layouts = first.cfg.layouts;
         second.p.loadLayouts();
         // Closed before login: the layout was never shown, nothing is settled.
         assertEquals(0, second.p.settlePins());
         second.show();
+        // Nothing changed at all: nothing to save, so a second open client cannot undo the first.
+        assertEquals(0, second.p.settlePins());
+        // The user changes something else.
+        second.p.applyRegionUpdate(second.anchor(empty.getName()), r -> r.setAlignment(AnchorAlignment.TOP_LEFT));
         assertEquals(1, second.p.settlePins());
         // In use and not moved: manual from now on.
         assertTrue(second.anchor(used.getName()).isManualPin());

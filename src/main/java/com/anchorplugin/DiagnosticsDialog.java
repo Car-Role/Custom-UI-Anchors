@@ -17,6 +17,7 @@ import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
@@ -29,6 +30,8 @@ import net.runelite.client.ui.ColorScheme;
  * before copying it or opening the GitHub form.
  */
 final class DiagnosticsDialog {
+    static final String CLIPBOARD_BUSY = "Couldn't copy: another program is using the clipboard. Please try again.";
+
     private DiagnosticsDialog() {
     }
 
@@ -80,8 +83,12 @@ final class DiagnosticsDialog {
         JButton issueButton = new JButton("Open GitHub issue");
         issueButton.setToolTipText("Copies the report and opens the bug form. If its Diagnostics box is empty, paste there.");
         issueButton.addActionListener(e -> {
-            copy(report);
+            boolean ok = copy(report);
             openIssueForm.accept(report);
+            if (!ok) {
+                copyButton.setText("Try again");
+                JOptionPane.showMessageDialog(dialog, CLIPBOARD_BUSY, "Custom UI Anchors", JOptionPane.ERROR_MESSAGE);
+            }
         });
 
         JButton closeButton = new JButton("Close");

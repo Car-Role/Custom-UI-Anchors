@@ -21,6 +21,9 @@ import java.util.List;
 class DiagnosticEvents {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
 
+    // One long event must not push the others out of the report.
+    static final int MAX_CHARS = 300;
+
     private final int capacity;
     private final Deque<String[]> entries = new ArrayDeque<>();
 
@@ -38,7 +41,8 @@ class DiagnosticEvents {
      * {@code kind}. Keeps bursts (e.g. a window being drag-resized) to a single line.
      */
     synchronized void add(String kind, String message) {
-        String line = LocalTime.now().format(TIME) + "  " + message;
+        String text = message.length() > MAX_CHARS ? message.substring(0, MAX_CHARS) + "..." : message;
+        String line = LocalTime.now().format(TIME) + "  " + text;
         String[] last = entries.peekLast();
         if (kind != null && last != null && kind.equals(last[0])) {
             last[1] = line;
